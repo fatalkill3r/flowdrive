@@ -1,1 +1,49 @@
-{% extends 'sharing/public_base.html' %}{% block title %}{{ folder.name }} · FlowDrive{% endblock %}{% block content %}<div class="public-folder-head"><div><nav class="breadcrumb"><a href="{% url 'public_sharing:item' link.token %}">{{ root.name }}</a>{% if folder != root %}<i class="bi bi-chevron-right"></i><span>{{ folder.name }}</span>{% endif %}</nav><h1>{{ folder.name }}</h1><p>Shared by {{ link.created_by.get_full_name|default:link.created_by.username }}</p></div>{% if link.allow_download and folder == root %}<a class="btn btn-primary" href="{% url 'public_sharing:folder_zip' link.token %}"><i class="bi bi-file-zip"></i> Download folder</a>{% endif %}</div><section class="public-card public-list">{% for item in folders %}<a href="{% url 'public_sharing:folder' link.token item.uuid %}"><span class="file-icon folder"><i class="bi bi-folder-fill"></i></span><div><b>{{ item.name }}</b><small>Folder</small></div><i class="bi bi-chevron-right"></i></a>{% endfor %}{% for item in files %}<div><span class="file-icon"><i class="bi bi-{{ item.icon }}"></i></span><div><b>{{ item.display_name }}</b><small>{{ item.type_label }} · {{ item.size|filesizeformat }}</small></div>{% if item.extension in 'jpg,jpeg,png,gif,webp,pdf,mp3,wav,ogg,m4a,mp4,webm' %}<a class="btn btn-light btn-sm" href="{% url 'public_sharing:preview' link.token item.uuid %}" target="_blank">Preview</a>{% endif %}{% if link.allow_download %}<a class="icon-btn" href="{% url 'public_sharing:download' link.token item.uuid %}"><i class="bi bi-download"></i></a>{% endif %}</div>{% empty %}{% if not folders %}<div class="empty-state"><h2>This folder is empty</h2></div>{% endif %}{% endfor %}</section>{% endblock %}
+{% extends 'sharing/public_base.html' %}
+{% block title %}{{ folder.name }} · FlowDrive{% endblock %}
+{% block content %}
+<div class="public-folder-head">
+  <div>
+    <nav class="breadcrumb"><a href="{% url 'public_sharing:item' link.token %}">{{ root.name }}</a>{% if folder != root %}<i class="bi bi-chevron-right"></i><span>{{ folder.name }}</span>{% endif %}</nav>
+    <h1>{{ folder.name }}</h1><p>Shared by {{ link.created_by.get_full_name|default:link.created_by.username }}</p>
+  </div>
+</div>
+<form method="post" action="{% url 'public_sharing:selected_zip' link.token %}" id="publicSelectionForm">
+  {% csrf_token %}
+  {% if link.allow_download and files %}
+    <div class="public-selection-bar">
+      <label><input type="checkbox" id="publicSelectAll"> <span>Select all</span></label>
+      <span><b id="publicSelectedCount">0</b> selected</span>
+      <div class="public-download-actions">
+        <button class="btn btn-primary btn-sm" id="publicDownloadSelected" disabled><i class="bi bi-check2-square"></i> Download selected</button>
+        {% if folder == root %}<a class="btn btn-light btn-sm" href="{% url 'public_sharing:folder_zip' link.token %}"><i class="bi bi-folder2-open"></i> Download all</a>{% endif %}
+      </div>
+    </div>
+  {% endif %}
+  <section class="public-card public-list{% if link.allow_download %} selectable-public-list{% endif %}">
+    {% for item in folders %}
+      <a class="public-list-row" href="{% url 'public_sharing:folder' link.token item.uuid %}">
+        {% if link.allow_download %}<span class="public-select-spacer"></span>{% endif %}
+        <span class="file-icon folder"><i class="bi bi-folder-fill"></i></span>
+        <div class="public-item-copy"><b>{{ item.name }}</b><small>Folder</small></div>
+        <span class="public-item-actions"><i class="bi bi-chevron-right"></i></span>
+      </a>
+    {% endfor %}
+    {% for item in files %}
+      <div class="public-list-row{% if item.extension in 'jpg,jpeg,png,gif,webp,pdf,mp3,wav,ogg,m4a,mp4,webm' %} public-file-row is-previewable{% endif %}"{% if item.extension in 'jpg,jpeg,png,gif,webp,pdf,mp3,wav,ogg,m4a,mp4,webm' %} data-preview-url="{% url 'public_sharing:preview_page' link.token item.uuid %}" role="link" tabindex="0" aria-label="Preview {{ item.display_name }}"{% endif %}>
+        {% if link.allow_download %}<span class="public-select"><input class="public-file-select" type="checkbox" name="files" value="{{ item.uuid }}" aria-label="Select {{ item.display_name }}"></span>{% endif %}
+        {% if item.has_thumbnail %}<span class="public-thumb"><img src="{% url 'public_sharing:thumbnail' link.token item.uuid %}" alt="" loading="lazy"></span>{% else %}<span class="file-icon"><i class="bi bi-{{ item.icon }}"></i></span>{% endif %}
+        <div class="public-item-copy"><b>{{ item.display_name }}</b><small>{{ item.type_label }} · {{ item.size|filesizeformat }}</small></div>
+        <div class="public-item-actions">
+          {% if item.extension in 'jpg,jpeg,png,gif,webp,pdf,mp3,wav,ogg,m4a,mp4,webm' %}<a class="btn btn-light btn-sm" href="{% url 'public_sharing:preview_page' link.token item.uuid %}" target="_blank"><i class="bi bi-eye"></i> Preview</a>{% endif %}
+          {% if link.allow_download %}<a class="btn btn-light btn-sm" href="{% url 'public_sharing:download' link.token item.uuid %}" aria-label="Download {{ item.display_name }}"><i class="bi bi-download"></i> Download</a>{% endif %}
+        </div>
+      </div>
+    {% empty %}{% if not folders %}<div class="empty-state"><h2>This folder is empty</h2></div>{% endif %}{% endfor %}
+  </section>
+</form>
+{% endblock %}
+{% block scripts %}
+<script>
+(()=>{const checks=[...document.querySelectorAll('.public-file-select')],all=document.getElementById('publicSelectAll'),count=document.getElementById('publicSelectedCount'),button=document.getElementById('publicDownloadSelected');if(checks.length){const sync=()=>{const selected=checks.filter(check=>check.checked).length;count.textContent=selected;button.disabled=!selected;all.checked=selected===checks.length;all.indeterminate=selected>0&&selected<checks.length};checks.forEach(check=>check.addEventListener('change',sync));all.addEventListener('change',()=>{checks.forEach(check=>check.checked=all.checked);sync()})}document.querySelectorAll('.public-file-row[data-preview-url]').forEach(row=>{row.addEventListener('click',event=>{if(event.target.closest('a,button,input,label'))return;location.href=row.dataset.previewUrl});row.addEventListener('keydown',event=>{if((event.key==='Enter'||event.key===' ')&&!event.target.closest('a,button,input,label')){event.preventDefault();location.href=row.dataset.previewUrl}})})})();
+</script>
+{% endblock %}

@@ -38,9 +38,10 @@ LOGIN_URL = "accounts:login"; LOGIN_REDIRECT_URL = "dashboard:home"; LOGOUT_REDI
 FILEBOX_STORAGE_ROOT = Path(os.getenv("FILEBOX_STORAGE_ROOT", BASE_DIR / "storage"))
 if not FILEBOX_STORAGE_ROOT.is_absolute(): FILEBOX_STORAGE_ROOT = BASE_DIR / FILEBOX_STORAGE_ROOT
 FILEBOX_MAX_UPLOAD_BYTES = int(os.getenv("FILEBOX_MAX_UPLOAD_BYTES", 500 * 1024 * 1024))
+DATA_UPLOAD_MAX_NUMBER_FILES = int(os.getenv("DATA_UPLOAD_MAX_NUMBER_FILES", 5000))
 FILEBOX_DEFAULT_QUOTA_BYTES = int(os.getenv("FILEBOX_DEFAULT_QUOTA_BYTES", 10 * 1024**3))
 FILEBOX_MAX_FILE_VERSIONS = int(os.getenv("FILEBOX_MAX_FILE_VERSIONS", 20))
 FILEBOX_TRASH_RETENTION_DAYS = int(os.getenv("FILEBOX_TRASH_RETENTION_DAYS", 30))
 FILEBOX_UPLOAD_REQUESTS_ENABLED = os.getenv("FILEBOX_UPLOAD_REQUESTS_ENABLED", "True").lower() == "true"
 FILEBOX_MAX_REQUEST_DAYS = int(os.getenv("FILEBOX_MAX_REQUEST_DAYS", 30))
-LOGGING = {"version": 1, "disable_existing_loggers": False, "handlers": {"file": {"class": "logging.FileHandler", "filename": BASE_DIR / "logs/application.log", "level": "INFO"}}, "loggers": {"filebox": {"handlers": ["file"], "level": "INFO", "propagate": False}}}
+LOGGING = {"version": 1, "disable_existing_loggers": False, "handlers": {"file": {"class": "logging.FileHandler", "filename": os.getenv("FILEBOX_LOG_PATH", BASE_DIR / "logs/application.log"), "level": "INFO"}}, "loggers": {"filebox": {"handlers": ["file"], "level": "INFO", "propagate": False}}}

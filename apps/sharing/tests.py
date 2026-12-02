@@ -1,4 +1,4 @@
-import tempfile
+import io,tempfile,zipfile
 from datetime import timedelta
 from pathlib import Path
 from django.contrib.auth import get_user_model
@@ -55,5 +55,30 @@ class SharingTests(TestCase):
         link=ShareLink.objects.create(file=self.file,created_by=self.owner,allow_download=False);self.client.logout();url=reverse("public_sharing:download",args=[link.token,self.file.uuid]);self.assertEqual(self.client.get(url).status_code,404);link.allow_download=True;link.save();self.assertEqual(self.client.get(url).status_code,200)
     def test_public_folder_containment(self):
         link=ShareLink.objects.create(folder=self.a,created_by=self.owner);self.client.logout();self.assertEqual(self.client.get(reverse("public_sharing:folder",args=[link.token,self.b.uuid])).status_code,200);self.assertEqual(self.client.get(reverse("public_sharing:folder",args=[link.token,self.sibling.uuid])).status_code,404)
+    def test_public_folder_file_opens_token_scoped_preview_page(self):
+        link=ShareLink.objects.create(folder=self.a,created_by=self.owner);self.client.logout()
+        listing=self.client.get(reverse("public_sharing:folder",args=[link.token,self.b.uuid]));page_url=reverse("public_sharing:preview_page",args=[link.token,self.file.uuid]);self.assertContains(listing,f'data-preview-url="{page_url}"');self.assertContains(listing,'class="public-list-row public-file-row is-previewable"')
+        thumbnail_url=reverse("public_sharing:thumbnail",args=[link.token,self.file.uuid]);self.assertContains(listing,page_url);self.assertContains(listing,thumbnail_url)
+        thumbnail=self.client.get(thumbnail_url);self.assertEqual(thumbnail.status_code,200);self.assertTrue(thumbnail["Content-Type"].startswith("image/"))
+        page=self.client.get(page_url);self.assertEqual(page.status_code,200);preview_url=reverse("public_sharing:image_preview",args=[link.token,self.file.uuid]);self.assertContains(page,preview_url);self.assertContains(page,"Loading preview")
+        preview=self.client.get(preview_url);self.assertEqual(preview.status_code,200);self.assertIn("max-age=604800",preview["Cache-Control"]);self.assertIn(self.file.checksum,preview["ETag"])
+    def test_public_folder_preview_rejects_file_outside_shared_tree(self):
+        outside=File.objects.create(owner=self.owner,folder=self.sibling,display_name="private.png",stored_name="private",storage_path="pr/private",mime_type="image/png",extension="png",size=1,checksum="x"*64)
+        link=ShareLink.objects.create(folder=self.a,created_by=self.owner);self.client.logout()
+        self.assertEqual(self.client.get(reverse("public_sharing:preview_page",args=[link.token,outside.uuid])).status_code,404)
+        self.assertEqual(self.client.get(reverse("public_sharing:thumbnail",args=[link.token,outside.uuid])).status_code,404)
+    def test_public_folder_selected_files_download_as_zip(self):
+        link=ShareLink.objects.create(folder=self.a,created_by=self.owner,allow_download=True);self.client.logout();url=reverse("public_sharing:selected_zip",args=[link.token])
+        response=self.client.post(url,{"files":[str(self.file.uuid)]});self.assertEqual(response.status_code,200);payload=b"".join(response.streaming_content)
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:self.assertEqual(archive.namelist(),[self.file.display_name])
+    def test_public_image_preview_has_folder_gallery_navigation(self):
+        second=File.objects.create(owner=self.owner,folder=self.b,display_name="z-next.jpg",stored_name="next",storage_path="ne/next",mime_type="image/jpeg",extension="jpg",size=1,checksum="y"*64)
+        link=ShareLink.objects.create(folder=self.a,created_by=self.owner);self.client.logout();first_url=reverse("public_sharing:preview_page",args=[link.token,self.file.uuid]);second_url=reverse("public_sharing:preview_page",args=[link.token,second.uuid])
+        first=self.client.get(first_url);self.assertContains(first,second_url);self.assertContains(first,"Image 1 of 2")
+        following=self.client.get(second_url);self.assertContains(following,first_url);self.assertContains(following,"Image 2 of 2")
+    def test_public_selected_download_enforces_link_boundary_and_flag(self):
+        outside=File.objects.create(owner=self.owner,folder=self.sibling,display_name="private.txt",stored_name="outside",storage_path="pr/outside",mime_type="text/plain",extension="txt",size=1,checksum="x"*64)
+        link=ShareLink.objects.create(folder=self.a,created_by=self.owner,allow_download=True);self.client.logout();url=reverse("public_sharing:selected_zip",args=[link.token])
+        self.assertEqual(self.client.post(url,{"files":[str(outside.uuid)]}).status_code,404);link.allow_download=False;link.save();self.assertEqual(self.client.post(url,{"files":[str(self.file.uuid)]}).status_code,404)
     def test_revoke_and_regenerate(self):
         link=ShareLink.objects.create(file=self.file,created_by=self.owner);old=link.token;self.client.post(reverse("sharing:regenerate_link",args=[link.uuid]));link.refresh_from_db();self.assertNotEqual(link.token,old);self.client.logout();self.assertEqual(self.client.get(reverse("public_sharing:item",args=[old])).status_code,404);self.client.force_login(self.owner);self.client.post(reverse("sharing:disable_link",args=[link.uuid]));link.refresh_from_db();self.assertFalse(link.is_active)

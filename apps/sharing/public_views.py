@@ -1,13 +1,15 @@
 import tempfile,zipfile
 from django.contrib.auth.hashers import check_password
 from django.db.models import F
-from django.http import FileResponse,Http404
+from django.http import FileResponse,Http404,HttpResponseBadRequest
+from django.views.decorators.http import require_POST
 from django.shortcuts import get_object_or_404,render,redirect
 from django.utils import timezone
 from django.views.decorators.clickjacking import xframe_options_sameorigin
 from apps.files.models import File,Folder
 from apps.files.services.preview import preview_kind
 from apps.files.services.storage import open_file
+from apps.files.services.thumbnails import open_thumbnail,open_image_preview
 from .models import ShareLink
 from apps.activity.models import Activity
 def _public_event(link,action,item): Activity.objects.create(user=link.created_by,action=action,object_type="folder" if isinstance(item,Folder) else "file",object_uuid=item.uuid,object_name=getattr(item,"name",getattr(item,"display_name","")),metadata={"public":True})
@@ -17,6 +19,15 @@ def _link(token):
     if not link.available:return None
     return link
 def _unlocked(request,link): return not link.password_hash or request.session.get(f"share_link_{link.uuid}") is True
+def _file_for_link(link,file_uuid):
+    item=get_object_or_404(File.objects.active(),uuid=file_uuid);allowed=item.pk==link.file_id if link.file_id else False
+    if link.folder_id:
+        node=item.folder
+        while node:
+            if node.pk==link.folder_id:allowed=True;break
+            node=node.parent
+    if not allowed:raise Http404
+    return item
 def public_item(request,token,folder_uuid=None):
     link=_link(token)
     if not link:return render(request,"sharing/link_unavailable.html",status=410)
@@ -42,17 +53,42 @@ def public_item(request,token,folder_uuid=None):
 def public_file(request,token,file_uuid,download=False):
     link=_link(token)
     if not link or not _unlocked(request,link):raise Http404
-    item=get_object_or_404(File.objects.active(),uuid=file_uuid); allowed=item.pk==link.file_id if link.file_id else False
-    if link.folder_id:
-        node=item.folder
-        while node:
-            if node.pk==link.folder_id:allowed=True;break
-            node=node.parent
-    if not allowed or (download and not link.allow_download):raise Http404
+    item=_file_for_link(link,file_uuid)
+    if download and not link.allow_download:raise Http404
     safe_preview=preview_kind(item) in ("image","pdf","audio","video")
     if not download and not safe_preview:raise Http404
     if download:_public_event(link,"public_download",item)
     return FileResponse(open_file(item),as_attachment=download,filename=item.display_name if download else None,content_type=item.mime_type)
+def public_preview_page(request,token,file_uuid):
+    link=_link(token)
+    if not link or not _unlocked(request,link):raise Http404
+    item=_file_for_link(link,file_uuid)
+    kind=preview_kind(item);previous_item=next_item=None;gallery_index=gallery_count=None
+    if link.folder_id and kind=="image" and item.folder_id:
+        gallery=list(item.folder.files.active().filter(extension__in=("png","jpg","jpeg","gif","webp")).order_by("display_name"))
+        for index,candidate in enumerate(gallery):
+            if candidate.pk==item.pk:
+                gallery_index=index+1;gallery_count=len(gallery)
+                if index:previous_item=gallery[index-1]
+                if index+1<len(gallery):next_item=gallery[index+1]
+                break
+    return render(request,"sharing/public_file.html",{"link":link,"item":item,"kind":kind,"previous_item":previous_item,"next_item":next_item,"gallery_index":gallery_index,"gallery_count":gallery_count})
+def public_thumbnail(request,token,file_uuid):
+    link=_link(token)
+    if not link or not _unlocked(request,link):raise Http404
+    item=_file_for_link(link,file_uuid)
+    if not item.has_thumbnail:raise Http404
+    try:stream,content_type=open_thumbnail(item)
+    except OSError:raise Http404
+    response=FileResponse(stream,content_type=content_type);response["Cache-Control"]="private, max-age=86400";return response
+def public_image_preview(request,token,file_uuid):
+    link=_link(token)
+    if not link or not _unlocked(request,link):raise Http404
+    item=_file_for_link(link,file_uuid)
+    if preview_kind(item)!="image":raise Http404
+    try:stream,content_type=open_image_preview(item)
+    except OSError:raise Http404
+    response=FileResponse(stream,content_type=content_type);response["Cache-Control"]="private, max-age=604800, immutable";response["ETag"]=f'"{item.checksum}-preview-1920"';return response
 def public_folder_zip(request,token):
     link=_link(token)
     if not link or not link.folder_id or not link.allow_download or not _unlocked(request,link):raise Http404
@@ -64,3 +100,19 @@ def public_folder_zip(request,token):
             for child in folder.children.active():add(child,prefix+child.name+"/")
         add(link.folder,link.folder.name+"/")
     temp.seek(0);return FileResponse(temp,as_attachment=True,filename=f"{link.folder.name}.zip")
+@require_POST
+def public_selected_zip(request,token):
+    link=_link(token)
+    if not link or not link.folder_id or not link.allow_download or not _unlocked(request,link):raise Http404
+    values=request.POST.getlist("files")
+    if not values or len(values)>1000:return HttpResponseBadRequest("Select between 1 and 1,000 files.")
+    selected=[];seen=set()
+    for value in values:
+        if value in seen:continue
+        seen.add(value);selected.append(_file_for_link(link,value))
+    temp=tempfile.TemporaryFile()
+    with zipfile.ZipFile(temp,"w",zipfile.ZIP_DEFLATED) as archive:
+        for item in selected:
+            with open_file(item) as stream:archive.write(stream.name,item.display_name)
+            _public_event(link,"public_download",item)
+    temp.seek(0);return FileResponse(temp,as_attachment=True,filename=f"{link.folder.name}-selected.zip")

@@ -60,6 +60,8 @@ class File(models.Model):
         if ext in ("zip", "rar", "7z", "tar", "gz"): return "file-earmark-zip"
         if ext in ("py", "sh", "js", "html", "css", "json"): return "file-earmark-code"
         return "file-earmark"
+    @property
+    def has_thumbnail(self): return self.extension.lower() in ("png", "jpg", "jpeg", "gif", "webp")
 
 class FileVersion(models.Model):
     uuid=models.UUIDField(default=uuid.uuid4,unique=True,editable=False)

@@ -1,4 +1,4 @@
-import hashlib, io, tempfile
+import base64, hashlib, io, tempfile
 from pathlib import Path
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -22,6 +22,9 @@ class FileManagementTests(TestCase):
         self.client.force_login(self.alice)
         self.assertContains(self.client.get(reverse("dashboard:home")), "Good")
         self.assertContains(self.client.get(reverse("files:root")), "This folder is empty")
+    def test_sort_menu_exposes_field_and_direction_controls(self):
+        self.client.force_login(self.alice);response=self.client.get(reverse("files:root"),{"sort":"created","direction":"desc"})
+        self.assertContains(response,"Sort by");self.assertContains(response,"Ascending");self.assertContains(response,"Descending");self.assertContains(response,'sort=created&direction=asc&per_page=50')
     def test_duplicate_folder_names_are_rejected_case_insensitively(self):
         Folder.objects.create(owner=self.alice, name="Projects"); self.client.force_login(self.alice); self.client.post(reverse("files:create_folder"), {"name":"projects"})
         self.assertEqual(Folder.objects.filter(owner=self.alice).count(), 1)
@@ -42,6 +45,20 @@ class FileManagementTests(TestCase):
         self.alice.profile.storage_quota=3; self.alice.profile.save(); self.client.force_login(self.alice)
         response=self.client.post(reverse("files:upload"), {"files":SimpleUploadedFile("large.txt",b"1234")})
         self.assertEqual(response.status_code,400); self.assertFalse(File.objects.exists())
+    def test_upload_accepts_more_than_one_hundred_files(self):
+        self.client.force_login(self.alice); uploads=[SimpleUploadedFile(f"file-{index}.txt",b"x") for index in range(101)]
+        response=self.client.post(reverse("files:upload"),{"files":uploads})
+        self.assertEqual(response.status_code,200);self.assertEqual(File.objects.count(),101)
+    def test_folder_upload_recreates_relative_directories(self):
+        self.client.force_login(self.alice);uploads=[SimpleUploadedFile("one.txt",b"1"),SimpleUploadedFile("two.txt",b"2")]
+        response=self.client.post(reverse("files:upload"),{"files":uploads,"relative_paths":["Photos/2026/one.txt","Photos/two.txt"]})
+        self.assertEqual(response.status_code,200);photos=Folder.objects.get(name="Photos");year=Folder.objects.get(name="2026",parent=photos)
+        self.assertTrue(File.objects.filter(display_name="one.txt",folder=year).exists());self.assertTrue(File.objects.filter(display_name="two.txt",folder=photos).exists())
+    def test_image_grid_uses_private_thumbnail_endpoint(self):
+        self.client.force_login(self.alice);png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        self.client.post(reverse("files:upload"),{"files":SimpleUploadedFile("pixel.png",png,"image/png")});item=File.objects.get()
+        page=self.client.get(reverse("files:root"));self.assertContains(page,reverse("files:thumbnail",args=[item.uuid]))
+        thumbnail=self.client.get(reverse("files:thumbnail",args=[item.uuid]));self.assertEqual(thumbnail.status_code,200);self.assertTrue(thumbnail["Content-Type"].startswith("image/"))
     def test_code_and_csv_preview(self):
         self.client.force_login(self.alice)
         for name,content,expected in (("script.py",b"print('hello')",b"print(&#x27;hello&#x27;)"),("deploy.sh",b"#!/bin/sh\necho ready",b"echo ready"),("data.csv",b"name,value\nalpha,42",b"alpha")):

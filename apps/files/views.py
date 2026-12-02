@@ -1,4 +1,5 @@
 import logging, mimetypes, os, tempfile, zipfile
+from pathlib import PurePosixPath
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
@@ -17,6 +18,7 @@ from .services.storage import QuotaExceeded, StorageError, delete_file as adjust
 from .services.file_operations import rename as rename_service, move as move_service, copy_file, copy_folder, restore as restore_service, permanent_delete, soft_delete, log
 from .services.metadata import category, unique_name
 from .services.preview import PreviewError, preview_kind, text_content, csv_rows, spreadsheet_sheets, document_content
+from .services.thumbnails import open_thumbnail
 from .services.versioning import replace_current,restore_version
 from apps.sharing.services.permissions import can_view,can_preview,can_download,can_edit,can_upload_to_folder,within_same_shared_tree,permission_for
 logger = logging.getLogger("filebox")
@@ -32,12 +34,25 @@ def _destination(request):
     return folder
 def _back(folder): return reverse("files:folder", args=[folder.uuid]) if folder else reverse("files:root")
 
+def _relative_upload_parts(value, fallback):
+    raw=(value or fallback or "").replace("\\", "/"); parts=PurePosixPath(raw).parts
+    if not parts or len(parts)>50 or any(part in ("", ".", "..") or len(part)>255 or "\0" in part for part in parts): raise StorageError("One of the folder paths is invalid.")
+    return parts
+
+def _upload_destination(owner, parent, directories):
+    for name in directories:
+        child=Folder.objects.active().filter(owner=owner,parent=parent,name__iexact=name).first()
+        if not child: child=Folder.objects.create(owner=owner,parent=parent,name=name)
+        parent=child
+    return parent
+
 @login_required
 def browser(request, folder_uuid=None):
     folder = _folder_for(request.user, folder_uuid)
     folders = Folder.objects.active().filter(owner=request.user, parent=folder).select_related("owner").annotate(share_count=Count("share_permissions",distinct=True),link_count=Count("share_links",filter=Q(share_links__is_active=True),distinct=True))
     files = File.objects.active().filter(owner=request.user, folder=folder).select_related("owner", "folder").annotate(share_count=Count("share_permissions",distinct=True),link_count=Count("share_links",filter=Q(share_links__is_active=True),distinct=True))
-    sort=request.GET.get("sort","name"); direction=request.GET.get("direction","asc"); prefix="-" if direction=="desc" else ""
+    sort=request.GET.get("sort","name");sort=sort if sort in ("name","modified","created","size","type") else "name"
+    direction=request.GET.get("direction","asc");direction=direction if direction in ("asc","desc") else "asc";prefix="-" if direction=="desc" else ""
     folder_sort={"name":"name","modified":"updated_at","created":"created_at"}.get(sort,"name"); file_sort={"name":"display_name","modified":"updated_at","created":"created_at","size":"size","type":"extension"}.get(sort,"display_name")
     folders=folders.order_by(prefix+folder_sort); files=files.order_by(prefix+file_sort)
     combined = [("folder", x) for x in folders] + [("file", x) for x in files]
@@ -66,13 +81,16 @@ def upload(request):
     created = []
     try:
         with transaction.atomic():
-            for uploaded in form.cleaned_data["files"]:
+            relative_paths=request.POST.getlist("relative_paths")
+            for index,uploaded in enumerate(form.cleaned_data["files"]):
                 owner=folder.owner if folder else request.user
-                existing=File.objects.active().filter(owner=owner,folder=folder,display_name__iexact=os.path.basename(uploaded.name)).first()
+                relative=relative_paths[index] if index<len(relative_paths) else uploaded.name
+                parts=_relative_upload_parts(relative,uploaded.name); target_folder=_upload_destination(owner,folder,parts[:-1]); upload_name=parts[-1]
+                existing=File.objects.active().filter(owner=owner,folder=target_folder,display_name__iexact=upload_name).first()
                 if existing and request.POST.get("conflict")=="replace":replace_current(existing,uploaded,request.user,request.POST.get("comment",""));created.append(existing);continue
                 token, path, checksum = save_file(uploaded, owner)
-                name = unique_name(File,owner,"folder",folder,os.path.basename(uploaded.name),"display_name"); ext = os.path.splitext(name)[1].lstrip(".").lower()[:32]
-                item = File.objects.create(owner=owner, folder=folder, display_name=name, stored_name=token, storage_path=path, mime_type=uploaded.content_type or mimetypes.guess_type(name)[0] or "application/octet-stream", extension=ext, size=uploaded.size, checksum=checksum)
+                name = unique_name(File,owner,"folder",target_folder,upload_name,"display_name"); ext = os.path.splitext(name)[1].lstrip(".").lower()[:32]
+                item = File.objects.create(owner=owner, folder=target_folder, display_name=name, stored_name=token, storage_path=path, mime_type=uploaded.content_type or mimetypes.guess_type(name)[0] or "application/octet-stream", extension=ext, size=uploaded.size, checksum=checksum)
                 Activity.objects.create(user=request.user, action="upload", object_name=name, object_uuid=item.uuid); created.append(item)
     except (StorageError, QuotaExceeded) as exc: logger.warning("Upload rejected for user %s: %s", request.user.pk, exc); return JsonResponse({"ok": False, "error": str(exc)}, status=400)
     except Exception: logger.exception("Upload failed for user %s", request.user.pk); return JsonResponse({"ok": False, "error": "Upload failed. Please try again."}, status=500)
@@ -253,6 +271,14 @@ def preview_content(request,file_uuid):
         if kind in ("json","text"): return render(request,"files/text_preview.html",{"content":text_content(item)})
     except PreviewError as exc:return render(request,"files/preview_error.html",{"message":str(exc)},status=422)
     return HttpResponse(status=415)
+
+@login_required
+def thumbnail(request,file_uuid):
+    item=get_object_or_404(File.objects.active(),uuid=file_uuid)
+    if not item.has_thumbnail or not can_preview(request.user,item):raise Http404
+    try:stream,content_type=open_thumbnail(item)
+    except OSError:raise Http404
+    response=FileResponse(stream,content_type=content_type);response["Cache-Control"]="private, max-age=86400";return response
 
 @login_required
 def folder_tree(request):
