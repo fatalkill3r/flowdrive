@@ -57,6 +57,9 @@ def public_file(request,token,file_uuid,download=False):
     if download and not link.allow_download:raise Http404
     safe_preview=preview_kind(item) in ("image","pdf","audio","video")
     if not download and not safe_preview:raise Http404
+    if not download and item.mime_type == "video/mp4" and getattr(item, "reel_clip", None):
+        from apps.reels.media import stream_video
+        return stream_video(request, open_file(item))
     if download:_public_event(link,"public_download",item)
     return FileResponse(open_file(item),as_attachment=download,filename=item.display_name if download else None,content_type=item.mime_type)
 def public_preview_page(request,token,file_uuid):
@@ -73,6 +76,18 @@ def public_preview_page(request,token,file_uuid):
                 if index+1<len(gallery):next_item=gallery[index+1]
                 break
     return render(request,"sharing/public_file.html",{"link":link,"item":item,"kind":kind,"previous_item":previous_item,"next_item":next_item,"gallery_index":gallery_index,"gallery_count":gallery_count})
+def public_reel_poster(request, token, file_uuid):
+    from apps.reels.media import reel_poster
+
+    link = _link(token)
+    if not link or not _unlocked(request, link):
+        raise Http404
+    item = _file_for_link(link, file_uuid)
+    if not item.has_reel_cover:
+        raise Http404
+    return reel_poster(item)
+
+
 def public_thumbnail(request,token,file_uuid):
     link=_link(token)
     if not link or not _unlocked(request,link):raise Http404

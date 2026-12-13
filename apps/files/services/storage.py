@@ -13,12 +13,12 @@ def _safe_path(relative):
     if root not in path.parents: raise StorageError("Invalid storage path")
     return path
 
-def save_file(uploaded, user):
+def save_file(uploaded, user, *, storage_token=None):
     profile = Profile.objects.select_for_update().get(user=user)
     size = uploaded.size
     if size > settings.FILEBOX_MAX_UPLOAD_BYTES: raise StorageError("File exceeds the upload size limit.")
     if profile.storage_used + size > profile.storage_quota: raise QuotaExceeded("Storage limit exceeded. Delete some files or contact your administrator.")
-    token = str(uuid.uuid4()); relative = str(Path(token[:2]) / token); target = _safe_path(relative)
+    token = str(uuid.UUID(str(storage_token)) if storage_token else uuid.uuid4()); relative = str(Path(token[:2]) / token); target = _safe_path(relative)
     target.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
     try:

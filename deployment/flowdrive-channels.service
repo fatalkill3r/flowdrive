@@ -1,0 +1,23 @@
+[Unit]
+Description=FlowDrive YouTube channel monitor and reel email delivery
+After=network-online.target flowdrive.service
+Wants=network-online.target
+
+[Service]
+User=flowdrive
+Group=flowdrive
+WorkingDirectory=/opt/flowdrive
+Environment=HOME=/var/lib/flowdrive
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/flowdrive/.venv/bin/python manage.py channel_worker
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/flowdrive /opt/flowdrive/logs
+
+[Install]
+WantedBy=multi-user.target

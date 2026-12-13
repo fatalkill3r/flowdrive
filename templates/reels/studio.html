@@ -1,0 +1,31 @@
+{% extends 'base/base.html' %}{% load static reel_actions %}
+{% block title %}Reel Studio · {{ PRODUCT_NAME }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'css/reels.css' %}">
+<div class="rs"><header class="rs-head"><span class="rs-crumb">My workspace / Reel Studio</span><div class="rs-title-row"><h1>Create reels</h1><div class="rs-studio-links"><a class="btn btn-primary" href="{% url 'reels:topic_start' %}">Find reel topics</a><a class="btn btn-light" href="{% url 'reels:channels' %}">Channel automations</a><a class="btn btn-light" href="{% url 'reels:spoken' %}">Search spoken words</a> <a class="btn btn-light" href="{% url 'reels:templates' %}"><i class="bi bi-palette" aria-hidden="true"></i> Reel templates</a></div></div><p>Find passages in a recording and save vertical clips to {{ PRODUCT_NAME }}.</p></header>
+{% if error %}<p class="rs-error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" id="rs-setup">{% csrf_token %}
+<div class="rs-grid"><section class="rs-card"><h2>Source video</h2>
+<div class="rs-switch"><label><input type="radio" name="mode" value="youtube" {% if mode == 'youtube' %}checked{% endif %}> YouTube URL</label><label><input type="radio" name="mode" value="file" {% if mode == 'file' %}checked{% endif %}> {{ PRODUCT_NAME }} file</label></div>
+<label class="rs-field" data-source="file">Video in {{ PRODUCT_NAME }}<select name="source"><option value="">Choose a video</option>{% for f in files %}<option data-team="{{ f.in_team|yesno:'true,false' }}" data-scope="{{ f.shared_scope }}" value="{{ f.uuid }}" {% if selected.pk == f.pk %}selected{% endif %}>{{ f.display_name }}{% if f.folder %} · {{ f.folder.name }}{% endif %}</option>{% endfor %}</select>{% if not files %}<small>Upload a video in My Files to use this source.</small>{% endif %}</label>
+<label class="rs-field" data-source="youtube">YouTube recording<input type="url" name="url" value="{{ data.url }}" placeholder="https://www.youtube.com/watch?v=…"><small>Single videos and completed livestreams are supported.</small></label>
+<label class="rs-field">Topic <small>(optional)</small><textarea rows="2" name="topic" maxlength="500" placeholder="A passage or idea to look for">{{ data.topic }}</textarea></label></section>
+<section class="rs-card"><h2>Batch settings</h2><div class="rs-pair"><label class="rs-field">Reels requested<input type="number" name="count" value="{{ data.count|default:3 }}" min="1" max="10" required></label><label class="rs-field">Language<select name="language">{% for key,val in languages.items %}<option value="{{ key }}" {% if key == data.language %}selected{% endif %}>{{ val }}</option>{% endfor %}</select></label></div>
+<label class="rs-field">Template<select name="template">{% for t in catalog %}<option value="{{ t.key }}" {% if t.key == data.template %}selected{% endif %}>{{ t.name }}</option>{% endfor %}</select><small>You can change the template for each reel in the editor.</small></label>
+<label class="rs-field">Save reels to<select name="destination"><option value="shared" {% if data.destination == "shared" %}selected{% endif %}>Shared Reels · everyone in Reel Studio</option><option value="personal" {% if data.destination == "personal" %}selected{% endif %}>My Reels · private</option>{% for key,label,ancestors in folders %}<option data-ancestors="{{ ancestors }}" value="{{ key }}" {% if data.destination == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select><small>The team can edit drafts in Shared Reels. YouTube reels are grouped by channel and recording.</small></label></section></div>
+<div class="rs-actions"><span>You can edit while Reel Studio searches the recording for clips.</span><button class="btn btn-primary" type="submit">Open reel editor <i class="bi bi-arrow-right" aria-hidden="true"></i></button></div></form>
+<section class="rs-card rs-history" data-batch-feed="{% url 'reels:batch_status' %}" data-archived="{{ archived|yesno:'true,false' }}">
+<div class="rs-title-row"><h2>{% if archived %}Archived batches{% else %}Reel projects{% endif %}</h2>
+<a href="{% url 'reels:studio' %}{% if not archived %}?archived=1{% endif %}">{% if archived %}Reel projects{% else %}Archived batches{% endif %}</a></div>
+<nav class="rs-studio-links" aria-label="Project visibility"><a href="?workspace=&amp;archived={{ archived|yesno:'1,0' }}">All projects</a><a href="?workspace=shared&amp;archived={{ archived|yesno:'1,0' }}">Team projects</a><a href="?workspace=personal&amp;archived={{ archived|yesno:'1,0' }}">Personal projects</a></nav>
+<p><a href="{% url 'reels:workspace' 'shared' %}">Open Shared Reels folder</a> · <a href="{% url 'reels:workspace' 'personal' %}">Open My Reels folder</a></p>
+{% for job in jobs %}<div class="rs-history-row" data-batch="{{ job.uuid }}" data-state="{{ job.state }}">
+<a href="{% url 'reels:detail' job.uuid %}"><b data-title>{{ job.title }}</b><small>{% if job.workspace == "shared" %}Shared · {{ job.creator.username }} · {% endif %}{% if job.workflow == "topic_scan" %}Topic search · {% endif %}{% if job.followup_of %}Additional clips · {% endif %}{{ job.created|date:"M j, Y · H:i T" }}</small></a>
+<span data-label aria-live="polite">{% if job.draft_at and job.state == "review" %}Saved draft{% else %}{{ job.get_state_display }}{% endif %}</span>
+<a href="{% url 'reels:detail' job.uuid %}" data-open>{% if job.state == 'topics' %}Choose topics{% elif job.state == 'review' %}Open editor{% else %}View batch{% endif %}</a>
+{% batch_menu job %}</div>{% empty %}<p>No batches here yet.</p>{% endfor %}
+{% if jobs.has_previous %}<a href="?workspace={{ tab }}&amp;page={{ jobs.previous_page_number }}&amp;archived={{ archived|yesno:'1,0' }}">Previous</a>{% endif %}
+{% if jobs.has_next %}<a href="?workspace={{ tab }}&amp;page={{ jobs.next_page_number }}&amp;archived={{ archived|yesno:'1,0' }}">Next</a>{% endif %}
+</section>
+</div>{% endblock %}
+{% block scripts %}<script src="{% static 'js/reels.js' %}" defer></script>{% endblock %}

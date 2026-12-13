@@ -50,3 +50,83 @@
 .sort-menu{min-width:220px}.sort-menu h6{margin:5px 10px 4px;color:var(--muted);font-size:11px;font-weight:750;letter-spacing:.08em;text-transform:uppercase}.sort-menu .dropdown-item{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:38px;border-radius:7px}.sort-menu .dropdown-item.active{background:#eef0ff;color:var(--primary);font-weight:650}.sort-menu .dropdown-item>span{display:inline-flex;align-items:center;gap:8px}.sort-menu .dropdown-divider{margin:7px 4px}
 .public-preview{position:relative}.public-preview-image{background-position:center;background-repeat:no-repeat;background-size:contain;transition:opacity .2s}.public-preview-image.is-loading{opacity:.35;filter:blur(3px)}.public-image-loading{position:absolute;z-index:2;display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:9px;background:#111827cc;color:#fff;font-weight:600}.public-image-loading.is-hidden{display:none}.public-image-loading .spinner-border{width:20px;height:20px;border-width:2px}
 .public-file-row.is-previewable{cursor:pointer;transition:background-color .16s,box-shadow .16s}.public-file-row.is-previewable:hover,.public-file-row.is-previewable:focus-visible{background:#f7f8ff;box-shadow:inset 3px 0 var(--primary);outline:0}.public-file-row.is-previewable:hover .public-item-copy b{color:var(--primary)}
+
+/* The file title and actions can each take their own row on a narrow preview. */
+.file-preview > header {
+  height: auto;
+  min-height: 70px;
+  flex-wrap: wrap;
+  padding-block: 10px;
+}
+.preview-file-heading, .preview-file-actions {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+}
+.file-preview > header .preview-file-heading {flex: 1 1 14rem}
+.preview-file-heading h1 {font-size: 1rem; margin: 0}
+.preview-file-heading > div {min-width: 0; overflow-wrap: anywhere}
+.preview-file-heading .icon-btn {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.preview-file-actions {flex-wrap: wrap}
+.preview-file-actions .btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: .4rem;
+  min-height: 44px;
+  padding: .45rem .75rem;
+}
+.file-preview .preview-stage {grid-template-columns: minmax(0,1fr); min-width: 0}
+.file-preview video {display: block; object-fit: contain}
+@media (max-width: 600px) {
+  .file-preview {margin: -18px -10px; min-height: calc(100svh - 64px)}
+  .file-preview > header {align-items: stretch; padding: 8px 12px 12px; gap: 8px}
+  .file-preview > header .preview-file-heading {flex-basis: 100%}
+  .preview-file-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: 6px;
+  }
+  .preview-file-actions .btn {font-size: .875rem; padding-inline: .35rem}
+  .preview-file-actions .btn:last-child:nth-child(odd) {grid-column: 1 / -1}
+  .file-preview .preview-stage {padding: 12px; min-height: 0}
+  .file-preview video, .file-preview .preview-stage img {max-height: max(12rem,calc(100svh - 17rem))}
+}
+.public-file-head h1 {overflow-wrap: anywhere}
+.change-password-panel {max-width: 36rem}
+.change-password-panel label {margin-bottom: .35rem}
+.change-password-panel .errorlist {margin: .3rem 0; color: #a52033}
+.password-wrap input.form-control {min-height: 48px; padding-right: 5.5rem}
+.password-wrap input::-ms-reveal {display: none}
+.password-wrap .password-toggle {
+  top: 0;
+  right: 0;
+  height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  padding: 0 .75rem;
+  border-radius: .375rem;
+  color: var(--primary);
+}
+.password-wrap .password-toggle:focus-visible {outline: 2px solid currentColor; outline-offset: -3px}
+.public-file-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  flex-shrink: 0;
+  min-height: 44px;
+}
+@media (max-width: 600px) {
+  .public-file-download {align-self: stretch}
+}

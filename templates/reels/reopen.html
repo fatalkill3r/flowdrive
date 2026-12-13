@@ -1,0 +1,9 @@
+{% extends 'base/base.html' %}{% load static %}
+{% block title %}Style reel · {{ PRODUCT_NAME }}{% endblock %}
+{% block content %}<link rel="stylesheet" href="{% static 'css/reels.css' %}">
+<div class="rs"><header class="rs-head"><a class="rs-crumb" href="{% url 'reels:studio' %}">‹ Reel Studio</a><h1>Style reel</h1><p>{{ item.display_name }}</p></header>
+<form method="post" class="rs-card">{% csrf_token %}<input type="hidden" name="action" value="reopen"><input type="hidden" name="submission" value="{{ submission }}">
+{% if error %}<p class="rs-error" role="alert">{{ error }}</p>{% endif %}
+<label class="rs-field">Template<select name="template"><option value="current">Current look · {{ current.name }}</option>{% for t in catalog %}<option value="{{ t.key }}">{{ t.name }}</option>{% endfor %}</select></label>
+<p>Your cuts, framing, exposure and cover carry over. Select a new template to use its sound, or keep the current look and soundtrack.</p>
+<div><button class="btn btn-primary">Open reel editor</button> <a class="btn btn-light" href="?finished=1">Use finished MP4 instead</a></div></form></div>{% endblock %}

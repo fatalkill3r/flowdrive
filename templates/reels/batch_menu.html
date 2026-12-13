@@ -1,0 +1,13 @@
+<details class="rs-menu" data-batch-menu {% if not available %}hidden{% endif %}>
+  <summary class="btn btn-light btn-sm">Actions</summary>
+  <form class="rs-menu-items" method="post" action="{% url 'reels:batch_action' job.uuid %}">
+    {% csrf_token %}<input type="hidden" name="state" value="{{ job.state }}">
+    {% for key,label in items %}
+      {% if key == "more" or key == "delete" %}
+        <a data-action="{{ key }}" href="{% url 'reels:batch_action' job.uuid %}?action={{ key }}" {% if key not in available %}hidden{% endif %}>{{ label }}</a>
+      {% else %}
+        <button type="submit" data-action="{{ key }}" name="action" value="{{ key }}" {% if key not in available %}hidden{% endif %}>{{ label }}</button>
+      {% endif %}
+    {% endfor %}
+  </form>
+</details>

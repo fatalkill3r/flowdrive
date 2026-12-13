@@ -10,7 +10,7 @@ from django.views.decorators.http import require_POST
 from apps.files.models import File,Folder
 from apps.files.services.storage import usage_summary
 from .models import SharePermission,ShareLink
-from .services.permissions import can_share,permission_for
+from .services.permissions import can_share,permission_for,studio_scope
 from .services.sharing import share_item,remove_share,event
 from .services.public_links import configure,regenerate
 
@@ -68,7 +68,8 @@ def shared_folder(request,folder_uuid):
     permission=permission_for(request.user,folder)
     if not permission or folder.owner_id==request.user.id:return redirect("files:folder",folder.uuid) if folder.owner_id==request.user.id else render(request,"errors/error.html",{"code":404,"title":"Not found","message":"This shared folder is unavailable."},status=404)
     folders=[x for x in folder.children.active() if permission_for(request.user,x)]; files=[x for x in folder.files.active() if permission_for(request.user,x)]
-    return render(request,"sharing/folder.html",{"folder":folder,"folders":folders,"files":files,"permission":permission,"stats":usage_summary(request.user)})
+    studio_path = folder.breadcrumbs() if request.user.has_perm("reels.use_reel_studio") and studio_scope(folder) == "shared" else []
+    return render(request,"sharing/folder.html",{"studio_path":studio_path,"folder":folder,"folders":folders,"files":files,"permission":permission,"stats":usage_summary(request.user)})
 @login_required
 def shared_by_me(request):
     shares=SharePermission.objects.filter(shared_by=request.user).select_related("shared_with","file","folder").order_by("-created_at")

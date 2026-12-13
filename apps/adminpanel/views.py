@@ -3,9 +3,14 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import permission_required
 from django.contrib.auth.password_validation import validate_password
 from django.core.paginator import Paginator
+from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
+from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_post_parameters
+from .credential_delivery import deliver, temporary_password, validate_delivery
 
 from apps.accounts.models import Profile
 from apps.accounts.services.rbac import ROLE_DEFINITIONS, assign_roles, user_roles
@@ -15,6 +20,7 @@ from apps.audit.services.audit import record
 from apps.files.models import File, FileVersion, Folder
 from apps.sharing.models import ShareLink, SharePermission
 from .models import SystemSettings
+from .account_tools import may_reset, system_admin
 
 
 def base_stats():
@@ -35,24 +41,34 @@ def users(request):
     return render(request, "adminpanel/users.html", {"page": Paginator(qs, 25).get_page(request.GET.get("page"))})
 
 
+@never_cache
+@sensitive_post_parameters("password")
 @permission_required("adminpanel.manage_users", raise_exception=True)
 def create_user(request):
     if request.method == "POST":
         username, email, password = request.POST.get("username", "").strip(), request.POST.get("email", "").strip(), request.POST.get("password", "")
-        selected_roles = (request.POST.getlist("roles") or ["Member"]) if request.user.has_perm("adminpanel.manage_roles") else ["Member"]
+        selected_roles = (request.POST.getlist("roles") or ["Member"]) if request.user.has_perm("adminpanel.manage_roles") else ["Member"] + (["Reel Studio"] if "Reel Studio" in request.POST.getlist("roles") else [])
         try:
             quota_bytes = int(float(request.POST.get("quota_gb", "10")) * 1024**3)
             if quota_bytes <= 0: raise ValueError
-            if not username or not password: raise ValueError("Username and password are required.")
+            supplied = bool(password)
+            password = password or temporary_password()
+            method = request.POST.get("delivery", "manual")
+            validate_delivery(method, username, email, password)
+            if not username: raise ValueError("Enter a username.")
             if get_user_model().objects.filter(username__iexact=username).exists(): raise ValueError("That username already exists.")
             if email and get_user_model().objects.filter(email__iexact=email).exists(): raise ValueError("That email is already in use.")
             validate_password(password)
-            user = get_user_model().objects.create_user(username=username, email=email, password=password, first_name=request.POST.get("first_name", "").strip(), last_name=request.POST.get("last_name", "").strip(), is_active=request.POST.get("is_active") == "on")
-            user.profile.storage_quota = quota_bytes
-            user.profile.save(update_fields=["storage_quota"])
-            assign_roles(request.user, user, selected_roles)
-            record("ADMIN_USER_CREATED", request.user, target_user=user, metadata={"quota": quota_bytes, "roles": user_roles(user)})
+            with transaction.atomic():
+                user = get_user_model().objects.create_user(username=username, email=email, password=password, first_name=request.POST.get("first_name", "").strip(), last_name=request.POST.get("last_name", "").strip(), is_active=request.POST.get("is_active") == "on")
+                user.profile.storage_quota = quota_bytes
+                user.profile.must_change_password = True
+                user.profile.save(update_fields=["storage_quota", "must_change_password"])
+                assign_roles(request.user, user, selected_roles)
+                record("ADMIN_USER_CREATED", request.user, target_user=user, metadata={"quota": quota_bytes, "roles": user_roles(user), "delivery": method})
             messages.success(request, f"User {username} created")
+            if method != "manual" or not supplied:
+                return deliver(request, user, password, method)
             return redirect("adminpanel:user_detail", user.id)
         except Exception as exc:
             messages.error(request, str(exc) if isinstance(exc, ValueError) and str(exc) else "Unable to create user. Check the password, role, and quota values.")
@@ -62,7 +78,7 @@ def create_user(request):
 @permission_required("adminpanel.view_users", raise_exception=True)
 def user_detail(request, user_id):
     user = get_object_or_404(get_user_model().objects.select_related("profile").prefetch_related("groups"), pk=user_id)
-    return render(request, "adminpanel/user_detail.html", {"account": user, "recent": Activity.objects.filter(user=user)[:20], "version_storage": FileVersion.objects.filter(file__owner=user).aggregate(v=Sum("size"))["v"] or 0, "quota_gb": round(user.profile.storage_quota / 1024**3, 2), "account_roles": user_roles(user), "role_definitions": ROLE_DEFINITIONS})
+    return render(request, "adminpanel/user_detail.html", {"account": user, "may_reset": may_reset(request.user, user), "browse_files": system_admin(request.user), "recent": Activity.objects.filter(user=user)[:20], "version_storage": FileVersion.objects.filter(file__owner=user).aggregate(v=Sum("size"))["v"] or 0, "quota_gb": round(user.profile.storage_quota / 1024**3, 2), "account_roles": user_roles(user), "role_definitions": ROLE_DEFINITIONS})
 
 
 @permission_required("adminpanel.manage_quotas", raise_exception=True)
@@ -93,6 +109,8 @@ def toggle_user(request, user_id):
 @require_POST
 def set_roles(request, user_id):
     user = get_object_or_404(get_user_model(), pk=user_id)
+    if (user.is_superuser or system_admin(user)) and not request.user.is_superuser:
+        raise PermissionDenied
     try:
         assign_roles(request.user, user, request.POST.getlist("roles") or ["Member"]); messages.success(request, "Roles updated")
     except ValueError as exc: messages.error(request, str(exc))

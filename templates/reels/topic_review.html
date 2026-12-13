@@ -1,0 +1,9 @@
+{% extends 'base/base.html' %}{% load static %}
+{% block title %}Review selected reels · {{ PRODUCT_NAME }}{% endblock %}
+{% block content %}<link rel="stylesheet" href="{% static 'css/reels.css' %}">
+<div class="rs topic-catalog"><header class="rs-head"><a class="rs-crumb" href="{% url 'reels:topic_list' scan.uuid %}">‹ Choose topics</a><h1>Review selected reels</h1><p>{{ scan.title }}</p></header>
+<form class="rs-card" method="post">{% csrf_token %}<input type="hidden" name="submission" value="{{ submission }}">
+{% for t in topics %}<div class="topic-review-line"><b>{{ t.title }}</b><span>{{ t.length }} · {{ t.ranges|length }} passage{{ t.ranges|length|pluralize }}</span><input type="hidden" name="topic" value="{{ t.pk }}"></div>{% endfor %}
+<label class="rs-field">Template<select name="template">{% for t in catalog %}<option value="{{ t.key }}" {% if t.key == template_key %}selected{% endif %}>{{ t.name }}</option>{% endfor %}</select></label>
+<label class="rs-field">Save reels to<select name="destination"><option value="shared">Shared Reels · everyone in Reel Studio</option><option value="personal" {% if scan.workspace == "personal" %}selected{% endif %}>My Reels · private</option>{% for folder in folders %}<option value="{{ folder.uuid }}">{% if folder.owner_id != request.user.pk %}{{ folder.owner.username }} / {% endif %}{{ folder.breadcrumbs|join:" / " }}</option>{% endfor %}</select></label>
+<div class="topic-controls"><button class="btn btn-primary" name="action" value="generate">Generate {{ topics|length }} reel{{ topics|length|pluralize }}</button><button class="btn btn-light" name="action" value="edit">Edit cuts first</button></div></form></div>{% endblock %}

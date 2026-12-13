@@ -20,7 +20,7 @@ from .services.metadata import category, unique_name
 from .services.preview import PreviewError, preview_kind, text_content, csv_rows, spreadsheet_sheets, document_content
 from .services.thumbnails import open_thumbnail
 from .services.versioning import replace_current,restore_version
-from apps.sharing.services.permissions import can_view,can_preview,can_download,can_edit,can_upload_to_folder,within_same_shared_tree,permission_for
+from apps.sharing.services.permissions import can_view,can_preview,can_download,can_edit,can_upload_to_folder,within_same_shared_tree,permission_for,studio_scope
 logger = logging.getLogger("filebox")
 
 def _folder_for(user, value):
@@ -32,7 +32,11 @@ def _destination(request):
     folder=get_object_or_404(Folder.objects.active(),uuid=value)
     if folder.owner_id!=request.user.id and not can_upload_to_folder(request.user,folder): raise Http404
     return folder
-def _back(folder): return reverse("files:folder", args=[folder.uuid]) if folder else reverse("files:root")
+def _back(user, folder):
+    if not folder:
+        return reverse("files:root")
+    route = "files:folder" if folder.owner_id == user.pk else "sharing:folder"
+    return reverse(route, args=[folder.uuid])
 
 def _relative_upload_parts(value, fallback):
     raw=(value or fallback or "").replace("\\", "/"); parts=PurePosixPath(raw).parts
@@ -50,12 +54,21 @@ def _upload_destination(owner, parent, directories):
 def browser(request, folder_uuid=None):
     folder = _folder_for(request.user, folder_uuid)
     folders = Folder.objects.active().filter(owner=request.user, parent=folder).select_related("owner").annotate(share_count=Count("share_permissions",distinct=True),link_count=Count("share_links",filter=Q(share_links__is_active=True),distinct=True))
-    files = File.objects.active().filter(owner=request.user, folder=folder).select_related("owner", "folder").annotate(share_count=Count("share_permissions",distinct=True),link_count=Count("share_links",filter=Q(share_links__is_active=True),distinct=True))
+    contents = File.objects.active().filter(folder=folder)
+    if not folder or studio_scope(folder) != "shared":
+        contents = contents.filter(owner=request.user)
+    files = contents.select_related("owner", "folder").annotate(share_count=Count("share_permissions",distinct=True),link_count=Count("share_links",filter=Q(share_links__is_active=True),distinct=True))
     sort=request.GET.get("sort","name");sort=sort if sort in ("name","modified","created","size","type") else "name"
     direction=request.GET.get("direction","asc");direction=direction if direction in ("asc","desc") else "asc";prefix="-" if direction=="desc" else ""
     folder_sort={"name":"name","modified":"updated_at","created":"created_at"}.get(sort,"name"); file_sort={"name":"display_name","modified":"updated_at","created":"created_at","size":"size","type":"extension"}.get(sort,"display_name")
     folders=folders.order_by(prefix+folder_sort); files=files.order_by(prefix+file_sort)
-    combined = [("folder", x) for x in folders] + [("file", x) for x in files]
+    if folder is None and request.user.has_perm("reels.use_reel_studio"):
+        owned_workspace = next((item for item in folders if item.studio_root == "shared"), None)
+        combined = [("folder", owned_workspace)] if owned_workspace else [("shared_workspace", None)]
+        combined.extend(("folder", item) for item in folders if item != owned_workspace)
+    else:
+        combined = [("folder", item) for item in folders]
+    combined.extend(("file", item) for item in files)
     try: per_page=int(request.GET.get("per_page",request.session.get("per_page",50))); per_page=per_page if per_page in (25,50,100) else 50
     except ValueError: per_page=50
     request.session["per_page"]=per_page; page = Paginator(combined, per_page).get_page(request.GET.get("page"))
@@ -71,7 +84,7 @@ def create_folder(request):
         Activity.objects.create(user=request.user, action="folder_create", object_name=item.name, object_uuid=item.uuid)
         messages.success(request, "Folder created successfully")
     else: messages.error(request, next(iter(form.errors.values()))[0])
-    return redirect(_back(parent))
+    return redirect(_back(request.user, parent))
 
 @login_required
 @require_POST
@@ -99,7 +112,7 @@ def upload(request):
     if created and folder:
         from apps.notifications.services.notifications import notify_folder_upload
         notify_folder_upload(folder,request.user,len(created))
-    return JsonResponse({"ok": True, "message": f"{len(created)} file{'s' if len(created) != 1 else ''} uploaded", "redirect": _back(folder)})
+    return JsonResponse({"ok": True, "message": f"{len(created)} file{'s' if len(created) != 1 else ''} uploaded", "redirect": _back(request.user, folder)})
 
 @login_required
 def download(request, file_uuid):
@@ -127,15 +140,18 @@ def delete_file_view(request, file_uuid):
     item = get_object_or_404(File.objects.active(), uuid=file_uuid, owner=request.user)
     with transaction.atomic():soft_delete(item,request.user)
     messages.success(request, "File moved to Trash")
-    return redirect(_back(item.folder))
+    return redirect(_back(request.user, item.folder))
 
 @login_required
 @require_POST
 def delete_folder(request, folder_uuid):
     item = get_object_or_404(Folder.objects.active(), uuid=folder_uuid, owner=request.user)
+    if item.studio_root:
+        messages.error(request, "This is a Reel Studio workspace folder.")
+        return redirect("files:root")
     with transaction.atomic():soft_delete(item,request.user)
     messages.success(request, "Folder moved to Trash")
-    return redirect(_back(item.parent))
+    return redirect(_back(request.user, item.parent))
 
 def _item(user,kind,value,deleted=False):
     model=File if kind=="file" else Folder if kind=="folder" else None
@@ -157,7 +173,7 @@ def rename_item(request,kind,item_uuid):
         with transaction.atomic(): rename_service(item,request.POST.get("name",""),request.user)
         messages.success(request,f"{kind.title()} renamed")
     except ValueError as exc: messages.error(request,str(exc))
-    return redirect(request.POST.get("next") or _back(item.parent if kind=="folder" else item.folder))
+    return redirect(request.POST.get("next") or _back(request.user, item.parent if kind=="folder" else item.folder))
 
 @login_required
 @require_POST
@@ -190,7 +206,7 @@ def toggle_star(request,kind,item_uuid):
     kwargs={kind:item}; favorite=Favorite.objects.filter(user=request.user,**kwargs).first()
     if favorite: favorite.delete(); action="unstar"; message="Removed from Starred"
     else: Favorite.objects.create(user=request.user,**kwargs); action="star"; message="Added to Starred"
-    log(request.user,action,item); messages.success(request,message); return redirect(request.POST.get("next") or _back(item.parent if kind=="folder" else item.folder))
+    log(request.user,action,item); messages.success(request,message); return redirect(request.POST.get("next") or _back(request.user, item.parent if kind=="folder" else item.folder))
 
 @login_required
 def starred(request):
@@ -253,7 +269,11 @@ def preview(request,file_uuid):
     item=get_object_or_404(File.objects.active(),uuid=file_uuid)
     if not can_preview(request.user,item):raise Http404
     log(request.user,"view",item)
-    return render(request,"files/preview.html",{"item":item,"kind":preview_kind(item),"stats":usage_summary(request.user)})
+    kind = preview_kind(item)
+    return render(request, "files/preview.html", {
+        "item": item, "kind": kind, "stats": usage_summary(request.user),
+        "has_reel_cover": kind == "video" and item.has_reel_cover,
+    })
 
 @login_required
 @xframe_options_sameorigin
@@ -261,6 +281,12 @@ def preview_content(request,file_uuid):
     item=get_object_or_404(File.objects.active(),uuid=file_uuid)
     if not can_preview(request.user,item):raise Http404
     kind=preview_kind(item)
+    if kind == "video" and item.extension == "mp4":
+        from apps.reels.media import stream_video
+        try:
+            return stream_video(request, open_file(item))
+        except OSError:
+            raise Http404
     if kind in ("image","pdf","audio","video"):
         try:return FileResponse(open_file(item),content_type=item.mime_type)
         except OSError:return HttpResponse(status=404)

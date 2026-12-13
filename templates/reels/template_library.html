@@ -1,0 +1,9 @@
+{% extends 'base/base.html' %}{% load static %}
+{% block title %}Reel templates · {{ PRODUCT_NAME }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'css/reels.css' %}"><link rel="stylesheet" href="{% static 'css/reel_templates.css' %}">
+<div class="rs rt"><header class="rs-head"><a class="rs-crumb" href="{% url 'reels:studio' %}">‹ Reel Studio</a>
+<div class="rs-title-row"><div><h1>Reel templates</h1><p>Choose a starting template or save your own picture and sound settings.</p></div><a class="btn btn-primary" href="{% url 'reels:template_new' %}">Create template</a></div></header>
+<section><h2>My templates</h2>{% if templates %}<div class="rt-gallery">{% for t in templates %}<a class="rt-card" href="{% url 'reels:template_edit' t.uuid %}"><img loading="lazy" src="{% url 'reels:template_thumb' t.uuid %}?v={{ t.updated|date:'U' }}" alt=""><div><b>{{ t.name }}</b><small>Edit template →</small></div></a>{% endfor %}</div>{% else %}<p class="rt-empty">Your saved templates will appear here. Choose a starting look below to make your first one.</p>{% endif %}</section>
+<section><h2>Built-in templates</h2><div class="rt-gallery">{% for t in starters %}<a class="rt-card" href="{% url 'reels:template_new' %}?look={{ t.key }}"><img src="{% url 'reels:template_thumb' t.key %}" alt=""><div><b>{{ t.name }}</b><small>Customize a copy →</small></div></a>{% endfor %}</div></section></div>
+{% endblock %}

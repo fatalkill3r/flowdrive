@@ -1,0 +1,10 @@
+{% extends 'base/base.html' %}{% load static %}
+{% block title %}Channel automations · Reel Studio{% endblock %}
+{% block content %}<link rel="stylesheet" href="{% static 'css/reels.css' %}">
+<div class="rs"><header class="rs-head"><a class="rs-crumb" href="{% url 'reels:studio' %}">‹ Reel Studio</a>
+<div class="rs-title-row"><h1>Channel automations</h1><a class="btn btn-primary" href="{% url 'reels:channel_new' %}">Add channel</a></div>
+<p>Turn new YouTube uploads into reels and email links to your recipients.</p></header>
+<section class="rs-card"><h2>Your channels</h2>{% for m in monitors %}
+<div class="rs-title-row"><a href="{% url 'reels:channel_detail' m.pk %}">{{ m.name }}</a>
+<span>{% if not m.enabled %}Paused{% elif m.error %}Check failed{% else %}Monitoring{% endif %}</span></div>
+{% empty %}<p>Add a channel to start watching for new uploads.</p>{% endfor %}</section></div>{% endblock %}

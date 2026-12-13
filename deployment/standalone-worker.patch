@@ -1,0 +1,12 @@
+--- worker.py
++++ worker.py
+@@ -193,2 +193,5 @@
+ if __name__=='__main__':
++    sys.path.insert(0, '/opt/flowdrive/apps/reels')
++    from pipeline import engine_slot, suggest, transcript
++
+     with db() as c:c.execute("UPDATE jobs SET state=CASE state WHEN 'processing' THEN 'queued' ELSE 'export queued' END WHERE state IN ('processing','rendering')")
+@@ -208,1 +211,2 @@
+-            (export if exporting else prepare)(j)
++            with engine_slot():
++                (export if exporting else prepare)(j)

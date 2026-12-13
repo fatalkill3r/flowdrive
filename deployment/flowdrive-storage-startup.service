@@ -1,0 +1,16 @@
+[Unit]
+Description=Start DhruvDrive services when network storage becomes available
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# Keep the retry outside the mount dependency. A failed mount prevents
+# systemd from starting the dependent services, including their restart logic.
+Type=exec
+ExecStart=/usr/bin/systemctl start flowdrive.service flowdrive-reels.service flowdrive-transcripts.service
+Restart=on-failure
+RestartSec=45s
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

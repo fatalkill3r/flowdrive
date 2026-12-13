@@ -1,0 +1,17 @@
+{% extends 'base/base.html' %}{% load static %}
+{% block title %}{{ monitor.name }} · Channel automations{% endblock %}
+{% block content %}<link rel="stylesheet" href="{% static 'css/reels.css' %}">
+<div class="rs"><header class="rs-head"><a class="rs-crumb" href="{% url 'reels:channels' %}">‹ Channel automations</a><h1>{{ monitor.name }}</h1>
+<p>{% if monitor.enabled %}Monitoring every 10 minutes{% else %}Paused · Resume to catch up on uploads{% endif %}{% if monitor.last_checked %} · Last checked {{ monitor.last_checked|timesince }} ago{% endif %}</p>
+<div class="rs-batch-actions"><a class="btn btn-light" href="{% url 'reels:channel_edit' monitor.pk %}">Edit settings</a>
+<form method="post" action="{% url 'reels:channel_action' monitor.pk %}">{% csrf_token %}{% if monitor.enabled %}<button class="btn btn-light" name="action" value="pause">Pause monitoring</button>{% else %}<button class="btn btn-primary" name="action" value="resume">Resume monitoring</button>{% endif %}</form></div></header>
+{% if monitor.error %}<p class="rs-error">{{ monitor.error }}</p>{% endif %}
+<div class="rs-card"><h2>Delivery settings</h2><p>{{ monitor.options.template.name }} · Up to {{ monitor.options.count }} reels per upload · {% if monitor.options.review %}Review before sending{% else %}Send automatically{% endif %}</p><p>{{ monitor.options.recipients|join:", " }}</p></div>
+<section class="rs-card rs-history"><h2>Upload history</h2>{% for row in uploads %}<article class="channel-run"><h3>{{ row.title }}</h3><p>{{ row.label }}{% if row.detail %} · {{ row.detail }}{% endif %}</p>
+{% if row.job_id %}<a href="{% url 'reels:detail' row.job.uuid %}">Open reel batch</a>{% endif %}
+{% if row.deliveries.all %}<details><summary>Delivery status</summary>{% for d in row.deliveries.all %}<p>{{ d.recipient }} · {{ d.state }}</p>{% endfor %}</details>{% endif %}
+{% if monitor.enabled %}{% if row.state == 'review' or row.state == 'failed' %}<form method="post" action="{% url 'reels:channel_action' monitor.pk %}">{% csrf_token %}<input type="hidden" name="upload" value="{{ row.pk }}">
+{% if row.uncertain %}<label><input name="confirmed" type="checkbox" required> I checked the previous delivery. Retry even if it could duplicate that email.</label>{% endif %}
+{% if row.state == 'review' %}<button class="btn btn-primary" name="action" value="release">Create links and send email</button>{% else %}<button class="btn btn-light" name="action" value="retry">Retry failed step</button>{% endif %}</form>{% endif %}{% endif %}</article>
+{% empty %}<p>New uploads will appear here.</p>{% endfor %}
+{% if uploads.has_previous %}<a href="?page={{ uploads.previous_page_number }}">Newer uploads</a>{% endif %}{% if uploads.has_next %}<a href="?page={{ uploads.next_page_number }}">Older uploads</a>{% endif %}</section></div>{% endblock %}

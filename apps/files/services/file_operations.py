@@ -10,6 +10,8 @@ from .storage import copy_physical, physical_delete
 def log(user, action, item, metadata=None):
     Activity.objects.create(user=user, action=action, object_type="folder" if isinstance(item,Folder) else "file", object_uuid=item.uuid, object_name=item.name if isinstance(item,Folder) else item.display_name, metadata=metadata or {})
 def rename(item,new_name,user):
+    if getattr(item, "studio_root", ""):
+        raise ValueError("This is a Reel Studio workspace folder.")
     if not valid_name(new_name): raise ValueError("Enter a valid name without slashes.")
     field="name" if isinstance(item,Folder) else "display_name"; container="parent" if isinstance(item,Folder) else "folder"
     model=type(item); value=getattr(item,container)
@@ -22,6 +24,8 @@ def descendants(folder):
     for child in folder.children.active(): found.append(child); found.extend(descendants(child))
     return found
 def move(item,destination,user,keep_both=False):
+    if getattr(item, "studio_root", ""):
+        raise ValueError("This is a Reel Studio workspace folder.")
     if isinstance(item,Folder):
         if destination and (destination.pk==item.pk or destination in descendants(item)): raise ValueError("A folder cannot be moved into itself or one of its subfolders.")
         field,container="name","parent"
@@ -65,6 +69,8 @@ def permanent_delete(item,user):
     from apps.audit.services.audit import record
     record("FILE_PERMANENTLY_DELETED",user,item);item.delete()
 def soft_delete(item,user):
+    if getattr(item, "studio_root", ""):
+        raise ValueError("This is a Reel Studio workspace folder.")
     from .storage import delete_file as adjust_usage
     if isinstance(item,Folder):
         for f in item.files.active(): soft_delete(f,user)

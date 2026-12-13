@@ -1,0 +1,43 @@
+{% extends 'base/base.html' %}{% load static %}
+{% block title %}{% if item %}Style reel{% else %}Template editor{% endif %} · {{ PRODUCT_NAME }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'css/reels.css' %}"><link rel="stylesheet" href="{% static 'css/reel_templates.css' %}">
+<div class="rs rt">
+<header class="rs-head"><a class="rs-crumb" href="{% url 'reels:templates' %}">‹ Reel templates</a>
+<h1>{% if item %}Style reel{% elif template %}Edit template{% else %}Create template{% endif %}</h1>
+<p>{% if item %}{{ item.display_name }} · A styled copy will be saved in {{ PRODUCT_NAME }}.{% else %}Set the layout, text, colors and background sound for your reels.{% endif %}</p></header>
+{% if error %}<p role="alert" class="rs-error">{{ error }}</p>{% endif %}
+{% if flattened %}<p>Only the finished picture is available for this reel. The new design will appear over its existing artwork.</p>{% endif %}
+<form method="post" id="rt-form" data-mixed="{{ mixed_audio|yesno:'true,false' }}" data-editing="{{ template|yesno:'true,false' }}" data-preview="{% url 'reels:template_preview' %}" data-classic="{{ classic|yesno:'true,false' }}">
+{% csrf_token %}<input type="hidden" name="design"><input type="hidden" name="submission" value="{{ submission }}">
+<div class="rt-layout">
+<div class="rt-preview"><div class="rt-screen"><div class="rt-stage-meta"><span>Live preview</span><span>9:16</span></div>
+<svg width="0" height="0" aria-hidden="true" class="rt-filter-def"><defs><filter id="rt-grade" color-interpolation-filters="sRGB"><feColorMatrix id="rt-matrix" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/></filter></defs></svg>
+<div class="rt-film" id="rt-film"><canvas width="378" height="672" id="rt-picture" aria-label="Reel frame"></canvas><img id="rt-art" alt="Template artwork" hidden></div>
+{% if item %}<video id="rt-source" preload="auto" playsinline hidden src="{% url 'reels:style_media' item.uuid %}"></video><div class="rt-play"><button class="btn btn-light btn-sm" type="button" id="rt-play">Play reel</button><input type="range" aria-label="Reel position" id="rt-seek" min="0" max="1" step=".05" value="0"><output id="rt-time">0:00</output></div>
+{% else %}<img id="rt-source" alt="" hidden src="{% static 'img/reel-template-sample.jpg' %}">{% endif %}</div>
+<label class="rs-field rt-title">{% if item %}Reel title{% else %}Sample reel title{% endif %}<input id="rt-title" maxlength="100" value="{% if item %}{{ clip.title }}{% else %}जीव किसे कहते हैं?{% endif %}" {% if item %}readonly{% endif %}></label>
+<small id="rt-status" role="status"></small></div>
+<div class="rs-card rt-inspector">
+<div class="rs-pair"><label class="rs-field">Starting template<select id="rt-looks">{% if not key %}<option value="">Current look</option>{% endif %}{% for t in catalog %}<option value="{{ t.key }}" {% if t.key == key %}selected{% endif %}>{{ t.name }}</option>{% endfor %}</select></label><label class="rs-field">Template name<input name="name" maxlength="80" required placeholder="Name your look" value="{{ name }}"></label></div>
+<div class="rt-switch" aria-label="Design controls"><button type="button" aria-pressed="true" data-panel="top">Top band</button><button type="button" aria-pressed="false" data-panel="bottom">Bottom band</button><button type="button" aria-pressed="false" data-panel="video">Video look</button><button type="button" aria-pressed="false" data-panel="sound">Sound</button></div>
+{% for side,label in sides %}<section class="rt-section" data-group="{{ side }}" aria-label="{{ label }} band" {% if not forloop.first %}hidden{% endif %}>
+<label class="rs-field">{{ label }} text<textarea data-field="text" rows="2" maxlength="180"></textarea></label>
+<div class="rt-text-help"><button class="rt-link" data-insert="{{ side }}" type="button">+ Insert reel title</button><small>Clear this field for a color-only band.</small></div>
+<div class="rs-pair"><label class="rs-field">Text color<input type="color" data-field="ink"></label><label class="rs-field">Rectangle color<input type="color" data-field="fill"></label></div>
+<label class="rs-field">Band opacity <output data-read="opacity"></output><input type="range" data-field="opacity" min="0" max="100"></label>
+<label class="rs-field">Band height <output data-read="height"></output><input type="range" data-field="height" min="6" max="32"></label>
+<div class="rs-pair"><label class="rs-field">Alignment<select data-field="align"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label><label class="rs-field">Text size <output data-read="size"></output><input type="range" data-field="size" min="28" max="88"></label></div>
+</section>{% endfor %}
+<section class="rt-section" data-group="video" aria-label="Video look" hidden>
+<label class="rs-field">Picture layout<select id="rt-layout"><option value="full">Full-height vertical</option><option value="framed">Framed series layout</option></select></label>
+<label class="rs-field">Color filter<select id="rt-filter">{% for val,name in filters.items %}<option value="{{ val }}">{{ name }}</option>{% endfor %}</select></label>
+<label class="rs-field">Filter strength <output id="rt-strength-read"></output><input type="range" min="0" max="100" id="rt-strength"></label>
+<label class="rs-field">Typeface for both bands<select id="rt-font"><option value="sans">Sans · Noto Sans</option><option value="serif">Serif · Noto Serif</option></select></label></section>
+<section class="rt-section" data-group="sound" hidden>{% include 'reels/sound_controls.html' %}{% if mixed_audio %}<small>The finished MP4 already contains its soundtrack. A styled copy keeps that audio. Open the original recording to replace it.</small>{% endif %}</section>
+<div class="rt-actions">{% if item %}<button class="btn btn-light" name="action" value="save">Save as template</button><button class="btn btn-primary" name="action" value="render">Save styled copy</button>{% else %}<button class="btn btn-primary" name="action" value="save">Save template</button>{% endif %}</div>
+<noscript><p>This visual editor requires JavaScript.</p></noscript></div></div></form>
+{% if template %}<form method="post" class="rt-delete" action="{% url 'reels:template_remove' template.uuid %}">{% csrf_token %}<details><summary>Delete template</summary><p>Delete “{{ template.name }}” from your templates?</p><button class="btn btn-outline-danger btn-sm">Delete template</button></details></form>{% endif %}</div>
+{{ design|json_script:"rt-design" }}{{ catalog|json_script:"rt-catalog" }}{{ matrices|json_script:"rt-matrices" }}
+{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/reel_sound.js' %}"></script><script defer src="{% static 'js/reel_templates.js' %}"></script>{% endblock %}

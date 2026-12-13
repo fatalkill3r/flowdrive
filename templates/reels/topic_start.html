@@ -1,0 +1,13 @@
+{% extends 'base/base.html' %}{% load static %}
+{% block title %}Find reel topics · {{ PRODUCT_NAME }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'css/reels.css' %}">
+<div class="rs topic-catalog"><header class="rs-head"><a class="rs-crumb" href="{% url 'reels:studio' %}">‹ Reel Studio</a><h1>Find reel topics</h1><p>Find complete 90–120 second ideas across a recording. A reel can bring together passages from different points in the video.</p></header>
+<form method="post" class="rs-card">{% csrf_token %}
+{% if error %}<p class="rs-error" role="alert">{{ error }}</p>{% endif %}
+{% if parent %}<h2>{{ parent.title }}</h2><input type="hidden" name="batch" value="{{ parent.uuid }}">{% else %}
+<label class="rs-field">YouTube recording<input name="url" type="url" placeholder="Paste a YouTube video or completed livestream URL" value="{{ url }}" required></label>{% endif %}
+<label class="rs-field">Project workspace<select name="workspace"><option value="shared">Shared Reels · everyone in Reel Studio</option><option value="personal" {% if workspace == "personal" %}selected{% endif %}>My Reels · private</option></select></label>
+<label class="rs-field">Spoken language<select name="language"><option value="default">Recording default · Hindi for JainLectures</option>{% for key,label in languages.items %}{% if key != 'auto' %}<option value="{{ key }}" {% if language == key %}selected{% endif %}>{{ label }}</option>{% endif %}{% endfor %}</select></label>
+<button class="btn btn-primary">Find topics in the whole video</button></form></div>
+{% endblock %}

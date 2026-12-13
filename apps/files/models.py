@@ -8,6 +8,8 @@ class ActiveManager(models.Manager):
 class Folder(models.Model):
     uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     name = models.CharField(max_length=255)
+    studio_root = models.CharField(max_length=8, blank=True, default="")
+    reel_channel_id = models.CharField(max_length=24, blank=True, default="")
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="folders", db_index=True)
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE, related_name="children", db_index=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
@@ -17,7 +19,12 @@ class Folder(models.Model):
     objects = ActiveManager()
     class Meta:
         ordering = ["name"]
-        constraints = [models.UniqueConstraint(fields=["owner", "parent", "name"], condition=models.Q(is_deleted=False), name="unique_active_folder_name")]
+        constraints = [
+            models.UniqueConstraint(fields=["studio_root"], condition=models.Q(studio_root="shared"), name="one_shared_reels_root"),
+            models.UniqueConstraint(fields=["owner"], condition=models.Q(studio_root="personal"), name="one_personal_reels_root"),
+            models.UniqueConstraint(fields=["owner", "parent", "name"], condition=models.Q(is_deleted=False), name="unique_active_folder_name"),
+            models.UniqueConstraint(fields=["parent", "reel_channel_id"], condition=models.Q(is_deleted=False) & ~models.Q(reel_channel_id=""), name="unique_active_reel_channel"),
+        ]
         indexes = [models.Index(fields=["owner", "parent", "is_deleted"])]
     def __str__(self): return self.name
     def breadcrumbs(self):
@@ -60,6 +67,10 @@ class File(models.Model):
         if ext in ("zip", "rar", "7z", "tar", "gz"): return "file-earmark-zip"
         if ext in ("py", "sh", "js", "html", "css", "json"): return "file-earmark-code"
         return "file-earmark"
+    @property
+    def has_reel_cover(self):
+        clip = getattr(self, "reel_clip", None)
+        return bool(clip and self.stored_name == str(clip.output_key))
     @property
     def has_thumbnail(self): return self.extension.lower() in ("png", "jpg", "jpeg", "gif", "webp")
 

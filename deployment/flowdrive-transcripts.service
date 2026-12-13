@@ -1,0 +1,25 @@
+[Unit]
+Description=FlowDrive transcript indexing worker
+After=network-online.target systemd-tmpfiles-setup.service
+
+[Service]
+User=flowdrive
+Group=flowdrive
+SupplementaryGroups=render video
+WorkingDirectory=/opt/flowdrive
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HOME=/var/lib/flowdrive
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/flowdrive/.venv/bin/python manage.py transcript_worker
+Nice=10
+Restart=on-failure
+RestartSec=3
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/flowdrive /opt/flowdrive/storage /opt/flowdrive/logs
+
+[Install]
+WantedBy=multi-user.target

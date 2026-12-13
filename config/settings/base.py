@@ -10,12 +10,12 @@ ALLOWED_HOSTS = [x.strip() for x in os.getenv("DJANGO_ALLOWED_HOSTS", "127.0.0.1
 INSTALLED_APPS = [
     "django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes",
     "django.contrib.sessions", "django.contrib.messages", "django.contrib.staticfiles",
-    "apps.accounts", "apps.files", "apps.dashboard", "apps.activity", "apps.sharing", "apps.notifications", "apps.audit", "apps.adminpanel", "apps.file_requests",
+    "apps.accounts", "apps.files", "apps.dashboard", "apps.activity", "apps.sharing", "apps.notifications", "apps.audit", "apps.adminpanel", "apps.file_requests", "apps.reels",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware", "whitenoise.middleware.WhiteNoiseMiddleware", "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware", "django.middleware.csrf.CsrfViewMiddleware",
-    "django.contrib.auth.middleware.AuthenticationMiddleware", "django.contrib.messages.middleware.MessageMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware", "apps.accounts.passwords.TemporaryPasswordMiddleware", "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 ROOT_URLCONF = "config.urls"
@@ -25,12 +25,17 @@ WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
 AUTH_PASSWORD_VALIDATORS = [{"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"}, {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"}]
-LANGUAGE_CODE = "en-us"; TIME_ZONE = "UTC"; USE_I18N = True; USE_TZ = True
+LANGUAGE_CODE = "en-us"; TIME_ZONE = "Asia/Kolkata"; USE_I18N = True; USE_TZ = True
 FORCE_SCRIPT_NAME = os.getenv("DJANGO_FORCE_SCRIPT_NAME", "").rstrip("/") or None
 STATIC_URL = f"{FORCE_SCRIPT_NAME}/static/" if FORCE_SCRIPT_NAME else "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
-STORAGES = {"staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"}}
+STORAGES = {
+    "staticfiles": {
+        "BACKEND": "config.staticfiles.PublicStaticFilesStorage",
+        "OPTIONS": {"file_permissions_mode": 0o644, "directory_permissions_mode": 0o755},
+    }
+}
 CSRF_TRUSTED_ORIGINS = [x.strip() for x in os.getenv("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",") if x.strip()]
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -45,3 +50,14 @@ FILEBOX_TRASH_RETENTION_DAYS = int(os.getenv("FILEBOX_TRASH_RETENTION_DAYS", 30)
 FILEBOX_UPLOAD_REQUESTS_ENABLED = os.getenv("FILEBOX_UPLOAD_REQUESTS_ENABLED", "True").lower() == "true"
 FILEBOX_MAX_REQUEST_DAYS = int(os.getenv("FILEBOX_MAX_REQUEST_DAYS", 30))
 LOGGING = {"version": 1, "disable_existing_loggers": False, "handlers": {"file": {"class": "logging.FileHandler", "filename": os.getenv("FILEBOX_LOG_PATH", BASE_DIR / "logs/application.log"), "level": "INFO"}}, "loggers": {"filebox": {"handlers": ["file"], "level": "INFO", "propagate": False}}}
+
+REEL_STUDIO_ROOT = Path(os.getenv("REEL_STUDIO_ROOT", "/opt/siddhachakra/reel-studio"))
+REEL_WORK_ROOT = Path(os.getenv("REEL_WORK_ROOT", "/var/lib/flowdrive/reels"))
+
+YOUTUBE_DATA_API_KEY = os.getenv("YOUTUBE_DATA_API_KEY", "")
+FLOWDRIVE_PUBLIC_URL = os.getenv("FLOWDRIVE_PUBLIC_URL", "").rstrip("/")
+EMAIL_HOST = os.getenv("EMAIL_HOST", "localhost")
+EMAIL_PORT = int(os.getenv("EMAIL_PORT", "25"))
+EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "false").lower() == "true"
+EMAIL_TIMEOUT = 15
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "webmaster@localhost")

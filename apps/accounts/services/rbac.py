@@ -9,6 +9,10 @@ ROLE_DEFINITIONS = {
         "description": "Standard workspace access; no administrative capabilities.",
         "permissions": [],
     },
+    "Reel Studio": {
+        "description": "Create personal reels and edit shared projects with other Studio members.",
+        "permissions": ["use_reel_studio"],
+    },
     "Support Admin": {
         "description": "Read-only operational access to users and platform analytics.",
         "permissions": ["access_administration", "view_users", "view_storage_analytics", "view_file_analytics", "view_sharing_analytics"],
@@ -38,7 +42,7 @@ ROLE_DEFINITIONS = {
 
 @transaction.atomic
 def ensure_roles():
-    permissions = Permission.objects.filter(content_type__app_label="adminpanel", codename__in={p for role in ROLE_DEFINITIONS.values() for p in role["permissions"]})
+    permissions = Permission.objects.filter(content_type__app_label__in=["adminpanel", "reels"], codename__in={p for role in ROLE_DEFINITIONS.values() for p in role["permissions"]})
     by_codename = {permission.codename: permission for permission in permissions}
     for name, definition in ROLE_DEFINITIONS.items():
         group, _ = Group.objects.get_or_create(name=name)

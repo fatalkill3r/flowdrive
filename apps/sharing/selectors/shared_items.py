@@ -6,6 +6,10 @@ def accessible_ids(user):
         if folder.pk in folder_ids:return
         folder_ids.add(folder.pk);file_ids.update(folder.files.active().values_list("pk",flat=True))
         for child in folder.children.active():walk(child)
+    if user.has_perm("reels.use_reel_studio"):
+        from apps.files.models import Folder
+        for root in Folder.objects.active().filter(studio_root="shared"):
+            walk(root)
     for share in shares:
         if share.file_id:file_ids.add(share.file_id)
         elif share.folder_id:walk(share.folder)

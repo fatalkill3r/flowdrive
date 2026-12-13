@@ -1,0 +1,6 @@
+{% load static %}<div class="reel-sound">
+<label class="rs-field">Background sound<select data-track>{% for key,name in tracks.items %}<option value="{{ key }}" {% if key != "off" and key != "rotate" %}{% with path='audio/reels/'|add:key|add:'.m4a' %}data-src="{% static path %}"{% endwith %}{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<label class="rs-field">Music level <output data-level-read></output><input type="range" min="0" max="100" data-level></label>
+<label><input type="checkbox" data-duck> Lower the music when someone speaks</label>
+<div><button class="btn btn-light btn-sm" type="button" data-audition>Audition sound</button></div>
+<small data-audio-status role="status"></small></div>

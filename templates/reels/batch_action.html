@@ -1,0 +1,28 @@
+{% extends 'base/base.html' %}{% load static %}
+{% block title %}{% if action == "more" %}Find more clips{% else %}Delete draft{% endif %} · Reel Studio{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'css/reels.css' %}">
+<section class="rs"><header class="rs-head">
+<a class="rs-crumb" href="{% url 'reels:detail' job.uuid %}">‹ {{ job.title }}</a>
+<h1>{% if action == "more" %}Find more clips{% else %}Delete this draft?{% endif %}</h1></header>
+{% if error %}<p class="rs-error" role="alert">{{ error }}</p>{% endif %}
+{% if not blocked %}
+<form method="post" class="rs-card">{% csrf_token %}
+<input type="hidden" name="action" value="{{ action }}"><input type="hidden" name="state" value="{{ job.state }}">
+{% if action == "more" %}
+<p>Review new passages from the same recording. Previously suggested and saved passages are excluded.</p>
+<input type="hidden" name="submission" value="{{ submission }}">
+<label class="rs-field">Number of clips<input type="number" name="count" min="1" max="10" required value="{{ count }}"></label>
+<label class="rs-field">Topic (optional)<textarea name="topic" maxlength="500" rows="2">{{ topic }}</textarea></label>
+{% if source.youtube_id and not source.media_digest %}
+<label><input type="checkbox" required name="current_version"> Use the current YouTube recording. This older batch has no saved version fingerprint; its previous timings will still be excluded.</label>
+{% endif %}
+<button class="btn btn-primary" type="submit">Find more clips</button>
+{% else %}
+<p>This removes the batch and its working files. The original recording stays in {{ PRODUCT_NAME }} or on YouTube.</p>
+<input type="hidden" name="confirm" value="yes">
+<button class="btn btn-danger" type="submit">Delete draft</button>
+{% endif %}
+<a class="btn btn-light" href="{% url 'reels:detail' job.uuid %}">Back to batch</a></form>
+{% else %}<a class="btn btn-light" href="{% url 'reels:studio' %}">Back to Reel Studio</a>{% endif %}</section>
+{% endblock %}

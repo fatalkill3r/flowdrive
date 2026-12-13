@@ -1,0 +1,23 @@
+{% extends 'base/base.html' %}{% load static %}
+{% block title %}Search spoken words · Reel Studio{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'css/reels.css' %}">
+<div class="rs rs-spoken">
+<a class="rs-crumb" href="{% url 'reels:studio' %}">‹ Reel Studio</a>
+<header class="page-head"><div><h1>Search spoken words</h1><p>{% if file %}{{ file.display_name }}{% elif recording %}{{ recording.title }}{% else %}Find a passage in your recordings and turn it into a reel.{% endif %}</p></div></header>
+{% if coverage %}<p>{{ coverage.ready|default:0 }} searchable{% if coverage.indexing %} · {{ coverage.indexing }} indexing{% endif %}{% if coverage.queued %} · {{ coverage.queued }} queued{% endif %}{% if coverage.silent %} · {{ coverage.silent }} without speech{% endif %}{% if coverage.failed %} · {{ coverage.failed }} waiting to retry{% endif %}{% if coverage.changed %} · {{ coverage.changed }} changed at source{% endif %}</p>{% endif %}
+<form class="filter-bar" method="get">{% if file %}<input type="hidden" name="source" value="{{ file.uuid }}">{% elif recording %}<input type="hidden" name="recording" value="{{ recording.pk }}">{% endif %}<input name="q" class="form-control" aria-label="Spoken words" placeholder="Search a word or phrase" value="{{ query }}" maxlength="240"><button class="btn btn-primary">Search</button></form>
+{% for group in groups %}<section class="panel mb-3"><h2>{% if file or recording %}{% if query %}Matching passages{% else %}Transcript passages{% endif %}{% else %}{{ group.title }}{% endif %}</h2><audio preload="none" controls src="{% url 'reels:spoken_play' group.doc.pk %}"></audio>
+<form method="post" action="{% url 'reels:spoken_clip' group.doc.pk %}">{% csrf_token %}<input type="hidden" name="submission" value="{{ group.submission }}">
+{% for hit in group.rows %}<div class="spoken-hit">
+  {% if group.editable %}<label><input class="form-check-input" type="checkbox" name="passage" value="{{ hit.key }}"><span><span class="visually-hidden">Select passage at {{ hit.label }}. </span>{{ hit.text }}</span></label>
+  {% else %}<span>{{ hit.text }}</span>{% endif %}
+  <button class="btn btn-light btn-sm" type="button" data-time="{{ hit.time }}" aria-label="Play from {{ hit.label }}"><i class="bi bi-play-fill" aria-hidden="true"></i> Play {{ hit.label }}</button>
+</div>{% endfor %}
+{% if group.editable %}<div class="spoken-destination"><label class="rs-field">Workspace for a new reel<select name="workspace">{% if group.team_source %}<option value="shared">Shared Reels · everyone in Reel Studio</option>{% endif %}{% if group.personal_source %}<option value="personal">My Reels · private</option>{% else %}<option value="source">Source recording’s shared folder</option>{% endif %}</select></label><label class="rs-field">Add passages to<select name="draft" class="form-select"><option value="">New reel</option>{% for v,t in group.drafts %}<option value="{{ v }}">{{ t }}</option>{% endfor %}</select></label><button class="btn btn-primary">Use selected passages</button></div>{% endif %}</form></section>{% empty %}
+{% if query %}<p>{% if too_long %}Search up to 24 words at a time.{% else %}No matching indexed passages. New recordings appear after indexing.{% endif %}</p>{% endif %}{% endfor %}
+{% if page.has_previous %}<a href="?{{ params }}&page={{ page.previous_page_number }}">Previous</a>{% endif %} {% if page.has_next %}<a href="?{{ params }}&page={{ page.next_page_number }}">Next</a>{% endif %}
+{% if not query and not groups %}<section class="panel"><h2>Recordings</h2>{% for doc in docs %}<p><a href="?recording={{ doc.pk }}">{{ doc.source.display_name|default:doc.title }}</a> · {% if doc.status == 'ready' %}Searchable{% elif doc.status == 'silent' %}No speech found{% elif doc.status == 'indexing' %}Indexing speech{% elif doc.status == 'changed' %}Recording changed · import the current version{% elif doc.status == 'failed' %}Waiting to retry{% else %}Waiting for indexing{% endif %}</p>{% empty %}<p>Recordings will appear here as the indexing worker finds them.</p>{% endfor %}</section>{% endif %}
+</div>
+<script>document.querySelectorAll('[data-time]').forEach(b=>b.onclick=()=>{const player=b.closest('section').querySelector('audio');document.querySelectorAll('audio').forEach(p=>{if(p!==player)p.pause()});player.currentTime=Math.max(0,Number(b.dataset.time)-.4);player.play().catch(()=>{});});</script>
+{% endblock %}

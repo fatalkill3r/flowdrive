@@ -5,6 +5,7 @@ from django.views.generic import TemplateView
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("accounts/", include("apps.accounts.urls")),
+    path("reels/", include("apps.reels.urls")),
     path("files/", include("apps.files.urls")),
     path("sharing/", include("apps.sharing.urls")),
     path("s/", include("apps.sharing.public_urls")),

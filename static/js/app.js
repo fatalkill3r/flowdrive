@@ -1,11 +1,34 @@
 function cookie(name){return document.cookie.split('; ').find(x=>x.startsWith(name+'='))?.split('=')[1]||''}
 function toast(text,error=false){const el=document.getElementById('liveToast');if(!el)return;document.getElementById('toastText').textContent=text;el.classList.remove('toast-success','toast-error','toast-info','toast-warning');el.classList.add(error?'toast-error':'toast-success');el.querySelector('.toast-icon i').className='bi '+(error?'bi-exclamation-circle-fill':'bi-check-circle-fill');bootstrap.Toast.getOrCreateInstance(el,{delay:4000}).show()}
-function togglePassword(){const x=document.getElementById('password');x.type=x.type==='password'?'text':'password'}
+function addPasswordToggle(input) {
+ const button = document.createElement('button');
+ button.type = 'button';
+ button.className = 'password-toggle';
+ button.setAttribute('aria-controls', input.id);
+ const label = (input.labels[0]?.textContent || 'Password').trim().replace(/:$/, '').toLowerCase();
+ const icon = document.createElement('i');
+ icon.setAttribute('aria-hidden', 'true');
+ const caption = document.createElement('span');
+ button.append(icon, caption);
+ function update() {
+  const visible = input.type === 'text';
+  caption.textContent = visible ? 'Hide' : 'Show';
+  icon.className = visible ? 'bi bi-eye-slash' : 'bi bi-eye';
+  button.setAttribute('aria-label', caption.textContent + ' ' + label);
+ }
+ button.addEventListener('click', () => {
+  input.type = input.type === 'password' ? 'text' : 'password';
+  update();
+ });
+ update();
+ input.after(button);
+}
 async function copyText(value){
  try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(value);return true}}catch(e){}
  const input=document.createElement('textarea');input.value=value;input.setAttribute('readonly','');input.style.position='fixed';input.style.opacity='0';document.body.appendChild(input);input.select();input.setSelectionRange(0,input.value.length);let copied=false;try{copied=document.execCommand('copy')}catch(e){}input.remove();return copied
 }
 document.addEventListener('DOMContentLoaded',()=>{
+ document.querySelectorAll('.password-wrap input[type="password"]').forEach(addPasswordToggle);
  document.getElementById('sidebarToggle')?.addEventListener('click',()=>document.getElementById('sidebar').classList.toggle('open'));
  document.querySelectorAll('.loading-form').forEach(f=>f.addEventListener('submit',()=>{const b=f.querySelector('.submit-btn');b.disabled=true;b.innerHTML='<span class="spinner-border spinner-border-sm"></span> Creating…'}));
  const list=document.getElementById('listView'),grid=document.getElementById('gridView');if(list&&grid){let view=localStorage.getItem('fileboxView')||'list';const set=v=>{view=v;const listActive=v==='list';list.style.display=listActive?'block':'none';grid.style.display=listActive?'none':'grid';list.querySelectorAll('.item-select').forEach(c=>{c.disabled=!listActive;if(!listActive)c.checked=false});grid.querySelectorAll('.item-select').forEach(c=>{c.disabled=listActive;if(listActive)c.checked=false});document.querySelectorAll('.view-toggle button').forEach(b=>b.classList.toggle('active',b.dataset.view===v));localStorage.setItem('fileboxView',v);document.dispatchEvent(new CustomEvent('file-view-changed'))};set(view);document.querySelectorAll('.view-toggle button').forEach(b=>b.onclick=()=>set(b.dataset.view))}
@@ -30,7 +53,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  const renameModal=document.getElementById('renameModal'),renameForm=document.getElementById('renameForm'),renameInput=document.getElementById('renameInput');
  document.querySelectorAll('.rename-trigger').forEach(b=>b.addEventListener('click',()=>{renameForm.action=b.dataset.action;renameInput.value=b.dataset.name;bootstrap.Modal.getOrCreateInstance(renameModal).show();setTimeout(()=>renameInput.select(),250)}));
  const destinationModal=document.getElementById('destinationModal'),destinationForm=document.getElementById('destinationForm'),folderChoices=document.getElementById('folderChoices');let foldersLoaded=false;
- async function loadFolders(){if(foldersLoaded)return;const data=await fetch('/files/folders/tree/').then(r=>r.json());folderChoices.innerHTML=data.folders.map(f=>`<label class="folder-choice"><input type="radio" name="destination" value="${f.uuid}"><i class="bi bi-folder"></i> ${String(f.name).replace(/[<>&]/g,'')}</label>`).join('')||'<small>No folders yet</small>';foldersLoaded=true}
+ async function loadFolders(){if(foldersLoaded)return;const data=await fetch(folderChoices.dataset.url).then(r=>r.json());folderChoices.innerHTML=data.folders.map(f=>`<label class="folder-choice"><input type="radio" name="destination" value="${f.uuid}"><i class="bi bi-folder"></i> ${String(f.name).replace(/[<>&]/g,'')}</label>`).join('')||'<small>No folders yet</small>';foldersLoaded=true}
  document.querySelectorAll('.destination-trigger').forEach(b=>b.addEventListener('click',async()=>{const mode=b.dataset.mode;destinationForm.action=b.dataset.action;document.getElementById('destinationTitle').textContent=(mode==='copy'?'Copy':'Move')+' item';document.getElementById('destinationSubmit').textContent=mode==='copy'?'Copy here':'Move here';await loadFolders();bootstrap.Modal.getOrCreateInstance(destinationModal).show()}));
  const checks=[...document.querySelectorAll('.item-select')],bulkBar=document.getElementById('bulkBar'),count=document.getElementById('selectedCount'),selectAll=document.getElementById('selectAll');let lastIndex=-1;
  const sync=()=>{const active=checks.filter(x=>!x.disabled),selected=active.filter(x=>x.checked);count&&(count.textContent=selected.length);bulkBar?.classList.toggle('show',!!selected.length);checks.forEach(x=>x.closest('.selectable')?.classList.toggle('selected',!x.disabled&&x.checked));if(selectAll)selectAll.checked=selected.length===active.length&&active.length>0};
@@ -38,6 +61,15 @@ document.addEventListener('DOMContentLoaded',()=>{
  const submitBulk=action=>{document.getElementById('bulkAction').value=action;document.getElementById('bulkForm').submit()};const confirmBulkDelete=action=>{const total=checks.filter(c=>c.checked).length,permanent=action==='permanent_delete';confirmDestructive(`Are you sure you want to ${permanent?'permanently delete':'move to Trash'} ${total} selected item${total===1?'':'s'}?${permanent?' This cannot be undone.':' You can restore them later.'}`,permanent?'Delete permanently':'Move to Trash',()=>submitBulk(action))};
  document.querySelectorAll('[data-bulk]').forEach(b=>b.onclick=()=>{if(b.dataset.bulk==='delete'||b.dataset.bulk==='permanent_delete')confirmBulkDelete(b.dataset.bulk);else submitBulk(b.dataset.bulk)});
  document.querySelectorAll('[data-bulk-destination]').forEach(b=>b.onclick=async()=>{const mode=b.dataset.bulkDestination;await loadFolders();destinationForm.action=document.getElementById('bulkForm').action;document.getElementById('destinationTitle').textContent=(mode==='copy'?'Copy':'Move')+' selected items';document.getElementById('destinationSubmit').textContent=mode==='copy'?'Copy here':'Move here';destinationForm.onsubmit=e=>{e.preventDefault();document.getElementById('bulkAction').value=mode;document.getElementById('bulkDestination').value=new FormData(destinationForm).get('destination');document.getElementById('bulkForm').submit()};bootstrap.Modal.getOrCreateInstance(destinationModal).show()});
- const menu=document.getElementById('contextMenu');document.querySelectorAll('.selectable').forEach(row=>row.addEventListener('contextmenu',e=>{e.preventDefault();if(!menu)return;menu.innerHTML='<button data-cmd="open"><i class="bi bi-eye"></i> Open</button><button data-cmd="rename"><i class="bi bi-pencil"></i> Rename</button><button data-cmd="move"><i class="bi bi-folder-symlink"></i> Move</button><button data-cmd="copy"><i class="bi bi-copy"></i> Copy</button><button data-cmd="share"><i class="bi bi-people"></i> Share</button><button data-cmd="star"><i class="bi bi-star"></i> Star / Unstar</button><button data-cmd="delete" class="text-danger"><i class="bi bi-trash3"></i> Move to Trash</button>';menu.querySelectorAll('[data-cmd]').forEach(x=>x.onclick=()=>{const cmd=x.dataset.cmd;if(cmd==='open')location.href=row.dataset.open;else if(cmd==='rename')row.querySelector('.rename-trigger')?.click();else if(cmd==='move')row.querySelector('.destination-trigger[data-mode="move"]')?.click();else if(cmd==='copy')row.querySelector('.destination-trigger[data-mode="copy"]')?.click();else if(cmd==='share')row.querySelector('.share-trigger')?.click();else if(cmd==='star')row.querySelector('.action-menu form')?.submit();else if(cmd==='delete')row.querySelector('.delete-trigger')?.click();menu.classList.remove('show')});menu.style.left=Math.min(e.clientX,innerWidth-200)+'px';menu.style.top=Math.min(e.clientY,innerHeight-300)+'px';menu.classList.add('show')}));document.addEventListener('click',e=>{if(!e.target.closest('.context-menu'))menu?.classList.remove('show')});
+ const menu=document.getElementById('contextMenu');document.querySelectorAll('.selectable').forEach(row=>row.addEventListener('contextmenu',e=>{e.preventDefault();if(!menu)return;menu.innerHTML='<button data-cmd="open"><i class="bi bi-eye"></i> Open</button><button data-cmd="rename"><i class="bi bi-pencil"></i> Rename</button><button data-cmd="move"><i class="bi bi-folder-symlink"></i> Move</button><button data-cmd="copy"><i class="bi bi-copy"></i> Copy</button><button data-cmd="share"><i class="bi bi-people"></i> Share</button><button data-cmd="star"><i class="bi bi-star"></i> Star / Unstar</button><button data-cmd="delete" class="text-danger"><i class="bi bi-trash3"></i> Move to Trash</button>';
+ const reelAction = row.querySelector('[data-create-reels]');
+ if (reelAction) {
+   const createReels = document.createElement('button');
+   createReels.type = 'button';
+   createReels.innerHTML = '<i class="bi bi-film"></i> Create reels';
+   createReels.onclick = () => reelAction.click();
+   menu.querySelector('[data-cmd="open"]').after(createReels);
+ }
+ menu.querySelectorAll('[data-cmd]').forEach(x=>x.onclick=()=>{const cmd=x.dataset.cmd;if(cmd==='open')location.href=row.dataset.open;else if(cmd==='rename')row.querySelector('.rename-trigger')?.click();else if(cmd==='move')row.querySelector('.destination-trigger[data-mode="move"]')?.click();else if(cmd==='copy')row.querySelector('.destination-trigger[data-mode="copy"]')?.click();else if(cmd==='share')row.querySelector('.share-trigger')?.click();else if(cmd==='star')row.querySelector('.action-menu form')?.submit();else if(cmd==='delete')row.querySelector('.delete-trigger')?.click();menu.classList.remove('show')});menu.style.left=Math.min(e.clientX,innerWidth-200)+'px';menu.style.top=Math.min(e.clientY,innerHeight-300)+'px';menu.classList.add('show')}));document.addEventListener('click',e=>{if(!e.target.closest('.context-menu'))menu?.classList.remove('show')});
  document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'&&checks.length&&!['INPUT','TEXTAREA'].includes(document.activeElement.tagName)){e.preventDefault();checks.forEach(c=>c.checked=true);sync()}const selected=checks.filter(c=>c.checked);if(e.key==='F2'&&selected.length===1){e.preventDefault();selected[0].closest('.selectable').querySelector('.rename-trigger')?.click()}if(e.key==='Delete'&&selected.length){e.preventDefault();confirmBulkDelete(document.getElementById('bulkAction')&&location.pathname.includes('/trash/')?'permanent_delete':'delete')}if(e.key==='Enter'&&selected.length===1&&!['INPUT','BUTTON'].includes(document.activeElement.tagName))location.href=selected[0].closest('.selectable').dataset.open;if(e.key==='Escape'){menu?.classList.remove('show');close()}});
 });

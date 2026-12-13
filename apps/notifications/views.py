@@ -1,6 +1,7 @@
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.shortcuts import get_object_or_404,redirect,render
+from django.urls import get_script_prefix
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 from apps.files.services.storage import usage_summary
@@ -11,7 +12,18 @@ def center(request):
     return render(request,"notifications/center.html",{"page":Paginator(qs,25).get_page(request.GET.get("page")),"stats":usage_summary(request.user)})
 @login_required
 def mark_read(request,value):
-    item=get_object_or_404(Notification,uuid=value,user=request.user);item.is_read=True;item.read_at=timezone.now();item.save(update_fields=["is_read","read_at"]);return redirect(item.url or "notifications:center")
+    item = get_object_or_404(Notification, uuid=value, user=request.user)
+    item.is_read = True
+    item.read_at = timezone.now()
+    item.save(update_fields=["is_read", "read_at"])
+    target = item.url
+    prefix = get_script_prefix()
+    if prefix == "/dhruvdrive/" and target.startswith("/flowdrive/"):
+        target = prefix + target[len("/flowdrive/"):]
+    # Older notifications store the application path without its mount point.
+    if target.startswith("/") and not target.startswith(("//", prefix)):
+        target = prefix.rstrip("/") + target
+    return redirect(target or "notifications:center")
 @login_required
 @require_POST
 def mark_all(request):Notification.objects.filter(user=request.user,is_read=False).update(is_read=True,read_at=timezone.now());return redirect("notifications:center")

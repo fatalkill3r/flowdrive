@@ -2,7 +2,7 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from apps.files.models import Folder
 class Command(BaseCommand):
-    help = "Create an optional FlowDrive demo account and sample folders"
+    help = "Create an optional DhruvDrive demo account and sample folders"
     def add_arguments(self, parser): parser.add_argument("--password", default="FlowDriveDemo123!")
     def handle(self, *args, **options):
         user, created=get_user_model().objects.get_or_create(username="demo", defaults={"email":"demo@example.com","first_name":"Demo"})

@@ -1,1 +1,28 @@
-{% extends 'base/base.html' %}{% block title %}{{ item.display_name }} · {{ PRODUCT_NAME }}{% endblock %}{% block content %}<div class="preview-shell"><header><a href="javascript:history.back()" class="icon-btn"><i class="bi bi-arrow-left"></i></a><div><h2>{{ item.display_name }}</h2><small>{{ item.size|filesizeformat }} · {{ item.type_label }}</small></div><a class="btn btn-light" href="{% url 'files:download' item.uuid %}"><i class="bi bi-download"></i> Download</a></header><main class="preview-stage">{% if kind == 'image' %}<img src="{% url 'files:preview_content' item.uuid %}" alt="Preview of {{ item.display_name }}">{% elif kind == 'pdf' %}<iframe src="{% url 'files:preview_content' item.uuid %}" title="PDF preview"></iframe>{% elif kind == 'audio' %}<audio controls src="{% url 'files:preview_content' item.uuid %}"></audio>{% elif kind == 'video' %}<video controls src="{% url 'files:preview_content' item.uuid %}"></video>{% elif kind == 'text' or kind == 'json' or kind == 'csv' or kind == 'spreadsheet' or kind == 'document' %}<iframe class="text-frame" src="{% url 'files:preview_content' item.uuid %}" title="{{ item.type_label }} preview"></iframe>{% else %}<div class="unsupported"><span class="file-icon"><i class="bi bi-{{ item.icon }}"></i></span><h3>Preview not available</h3><p>{{ item.display_name }} · {{ item.size|filesizeformat }}</p><a class="btn btn-primary" href="{% url 'files:download' item.uuid %}">Download file</a></div>{% endif %}</main></div>{% endblock %}
+{% extends 'base/base.html' %}{% load reel_actions %}
+{% block title %}{{ item.display_name }} · {{ PRODUCT_NAME }}{% endblock %}
+{% block content %}
+<div class="preview-shell file-preview">
+  <header>
+    <div class="preview-file-heading">
+      <a href="{% url 'files:root' %}" onclick="if (document.referrer && new URL(document.referrer).origin === location.origin && history.length > 1) { history.back(); return false; }" class="icon-btn" aria-label="Back to files"><i class="bi bi-arrow-left" aria-hidden="true"></i></a>
+      <div><h1>{{ item.display_name }}</h1><small>{{ item.size|filesizeformat }} · {{ item.type_label }}</small></div>
+    </div>
+    <nav class="preview-file-actions" aria-label="File actions">
+      {% if item|can_make_reels:request.user %}
+        {% if has_reel_cover %}<a class="btn btn-primary" href="{% url 'reels:style_reel' item.uuid %}"><i class="bi bi-palette" aria-hidden="true"></i> Style reel</a>{% endif %}
+        <a class="btn {% if has_reel_cover %}btn-light{% else %}btn-primary{% endif %}" href="{% url 'reels:studio' %}?source={{ item.uuid }}"><i class="bi bi-film" aria-hidden="true"></i> Create reels</a>
+      {% endif %}
+      {% if kind == 'video' %}{% if perms.reels.use_reel_studio %}<a class="btn btn-light" href="{% url 'reels:spoken' %}?source={{ item.uuid }}"><i class="bi bi-search" aria-hidden="true"></i> Search transcript</a>{% endif %}{% endif %}
+      <a class="btn btn-light" href="{% url 'files:download' item.uuid %}"><i class="bi bi-download" aria-hidden="true"></i> Download</a>
+    </nav>
+  </header>
+  <div class="preview-stage">
+    {% if kind == 'image' %}<img src="{% url 'files:preview_content' item.uuid %}" alt="Preview of {{ item.display_name }}">
+    {% elif kind == 'pdf' %}<iframe src="{% url 'files:preview_content' item.uuid %}" title="PDF preview"></iframe>
+    {% elif kind == 'audio' %}<audio controls src="{% url 'files:preview_content' item.uuid %}"></audio>
+    {% elif kind == 'video' %}<video controls playsinline {% if has_reel_cover %}poster="{% url 'reels:cover' item.uuid %}"{% endif %} src="{% url 'files:preview_content' item.uuid %}"></video>
+    {% elif kind == 'text' or kind == 'json' or kind == 'csv' or kind == 'spreadsheet' or kind == 'document' %}<iframe class="text-frame" src="{% url 'files:preview_content' item.uuid %}" title="{{ item.type_label }} preview"></iframe>
+    {% else %}<div class="unsupported"><span class="file-icon"><i class="bi bi-{{ item.icon }}" aria-hidden="true"></i></span><h3>Preview not available</h3><p>{{ item.display_name }} · {{ item.size|filesizeformat }}</p><a class="btn btn-primary" href="{% url 'files:download' item.uuid %}">Download file</a></div>{% endif %}
+  </div>
+</div>
+{% endblock %}

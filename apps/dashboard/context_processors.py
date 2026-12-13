@@ -1,1 +1,1 @@
-def branding(request): return {"PRODUCT_NAME": "FlowDrive"}
+def branding(request): return {"PRODUCT_NAME": "DhruvDrive"}
