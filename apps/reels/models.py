@@ -43,6 +43,8 @@ class ReelJob(models.Model):
     destination = models.ForeignKey("files.Folder", null=True, on_delete=models.SET_NULL)
     auto_folder = models.BooleanField(default=False)
     requested = models.PositiveSmallIntegerField(default=3)
+    # Blank keeps the short-reel contract for all existing and automated projects.
+    manual_format = models.CharField(max_length=10, default="", blank=True, db_default="")
     workflow = models.CharField(max_length=12, blank=True, default="")
     topic = models.CharField(max_length=500, blank=True)
     preset = models.CharField(max_length=16, default="plain")
@@ -63,6 +65,16 @@ class ReelJob(models.Model):
     work_phase = models.CharField(max_length=10, blank=True)
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
+
+    @property
+    def status_label(self):
+        if self.manual_format and self.state == self.State.REVIEW and not self.draft_at:
+            return "Ready to edit"
+        if self.workflow == "manual" and self.state == self.State.PREPARING:
+            return "Preparing recording"
+        if self.state == self.State.REVIEW and self.draft_at:
+            return "Saved draft"
+        return self.get_state_display()
 
 
 from .effects import new_effects, finished_frames
@@ -204,6 +216,7 @@ class ChannelUpload(models.Model):
     state = models.CharField(max_length=20, default="detected", db_index=True)
     detail = models.CharField(max_length=350, blank=True)
     next_attempt = models.DateTimeField(default=timezone.now)
+    download_retries = models.PositiveSmallIntegerField(default=0, db_default=0)
     links = models.JSONField(default=list)
     created = models.DateTimeField(auto_now_add=True)
 

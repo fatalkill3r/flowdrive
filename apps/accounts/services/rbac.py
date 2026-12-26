@@ -13,6 +13,26 @@ ROLE_DEFINITIONS = {
         "description": "Create personal reels and edit shared projects with other Studio members.",
         "permissions": ["use_reel_studio"],
     },
+    "Inventory Viewer": {
+        "description": "Browse approved Granth records and shelf quantities.",
+        "permissions": ["view_work"],
+    },
+    "Inventory Volunteer": {
+        "description": "Scan books and submit shelf counts for review.",
+        "permissions": ["view_work", "record_granth"],
+    },
+    "Catalogue Reviewer": {
+        "description": "Review bibliographic details and approve catalogue-only records.",
+        "permissions": ["view_work", "record_granth", "review_granth"],
+    },
+    "Inventory Manager": {
+        "description": "Manage the Granth catalogue, stock, imports and reports.",
+        "permissions": ["view_work", "record_granth", "review_granth", "manage_granth", "export_granth"],
+    },
+    "Inventory Exporter": {
+        "description": "Browse and export approved inventory reports.",
+        "permissions": ["view_work", "export_granth"],
+    },
     "Support Admin": {
         "description": "Read-only operational access to users and platform analytics.",
         "permissions": ["access_administration", "view_users", "view_storage_analytics", "view_file_analytics", "view_sharing_analytics"],
@@ -35,14 +55,14 @@ ROLE_DEFINITIONS = {
     },
     "System Admin": {
         "description": "Full application administration, including roles and settings.",
-        "permissions": ["access_administration", "view_users", "manage_users", "manage_quotas", "view_storage_analytics", "view_file_analytics", "view_sharing_analytics", "view_audit_log", "manage_system_settings", "manage_roles"],
+        "permissions": ["access_administration", "view_users", "manage_users", "manage_quotas", "view_storage_analytics", "view_file_analytics", "view_sharing_analytics", "view_audit_log", "manage_system_settings", "manage_roles", "view_platform_analytics"],
     },
 }
 
 
 @transaction.atomic
 def ensure_roles():
-    permissions = Permission.objects.filter(content_type__app_label__in=["adminpanel", "reels"], codename__in={p for role in ROLE_DEFINITIONS.values() for p in role["permissions"]})
+    permissions = Permission.objects.filter(content_type__app_label__in=["adminpanel", "reels", "analytics", "granth"], codename__in={p for role in ROLE_DEFINITIONS.values() for p in role["permissions"]})
     by_codename = {permission.codename: permission for permission in permissions}
     for name, definition in ROLE_DEFINITIONS.items():
         group, _ = Group.objects.get_or_create(name=name)

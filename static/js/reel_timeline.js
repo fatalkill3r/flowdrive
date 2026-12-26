@@ -3,6 +3,11 @@
   const by = id => document.getElementById(id);
   const editor = by('cut-editor');
   if (!editor) return;
+  const manual = editor.dataset.topicReel === 'manual';
+  const format = () => by('manual-format')?.value || '';
+  const pictureSession = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
+  const portrait = () => !format() || format() === 'vertical';
+  const canTrack = fx => format() !== 'original' || (fx.zoom ?? 100) > 100;
   const clips = JSON.parse(by('rs-edit-data').textContent);
   const duration = Math.round(Number(editor.dataset.duration) * 1000);
   const video = by('picture');
@@ -36,7 +41,7 @@
     compare = false,
     running = false,
     applyingInitial = false;
-  let recordingControl = null;
+  let recordingControl = null, transcriptEditor = null;
   let sequence = null,
     segment = 0,
     timer = 0,
@@ -49,13 +54,15 @@
   function time(ms) {
     const n = Math.max(0, Math.round(ms));
     const fraction = String(n % 1000).padStart(3, '0').replace(/0+$/, '');
-    return Math.floor(n / 60000) + ':' + String(Math.floor(n / 1000) % 60).padStart(2, '0') + (fraction ? '.' + fraction : '');
+    const minutes = Math.floor(n / 60000);
+    const prefix = minutes < 60 ? minutes : Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0');
+    return prefix + ':' + String(Math.floor(n / 1000) % 60).padStart(2, '0') + (fraction ? '.' + fraction : '');
   }
 
   function parse(value) {
-    const m = /^(?:(\d+):)?(\d+)(?:\.(\d{1,3}))?$/.exec(value.trim());
-    if (!m || (m[1] && Number(m[2]) >= 60)) return NaN;
-    return (Number(m[1] || 0) * 60 + Number(m[2])) * 1000 + Number((m[3] || '').padEnd(3, '0'));
+    const m = /^(?:(?:(\d+):)?(\d+):)?(\d+)(?:\.(\d{1,3}))?$/.exec(value.trim());
+    if (!m || (m[1] && Number(m[2]) >= 60) || (m[2] && Number(m[3]) >= 60)) return NaN;
+    return (Number(m[1] || 0)*3600 + Number(m[2] || 0)*60 + Number(m[3]))*1000 + Number((m[4] || '').padEnd(3, '0'));
   }
 
   function elapsed(ms) {
@@ -78,7 +85,17 @@
   }
 
   function status() {
-    by('play-edit').textContent=dirty || !saved ? 'Save & preview reel' : '▶ Play reel';
+    by('preview-all').disabled = by('play-edit').disabled = !clip.ranges.length;
+    by('view-cover').disabled = by('set-cover').disabled = !clip.ranges.length;
+    if (manual) {
+      const tooLong = clips.find(c => c.included && (total(c.ranges) > 120000 || exportedLength(c.ranges, c.effects) > 120000));
+      const blocked = !format() && !!tooLong;
+      by('export').disabled = blocked || !clips.some(c => c.included && c.ranges.length);
+      by('long-warning').hidden = !blocked;
+      if (blocked) by('long-warning').querySelector('span').textContent =
+        'Reel ' + tooLong.number + ' exceeds 2 minutes. Trim it or switch the project to long video to keep all your edits.';
+      editor.querySelectorAll('[data-switch-long]').forEach(b => b.hidden = !blocked);
+    }
     by('save-state').textContent = dirty ? 'Unsaved edits' : saved ? 'Draft saved' : 'New draft';
   }
 
@@ -138,10 +155,15 @@
     }
     const anchor = sourceAt(clip.ranges, clip.cover);
     const history = histories.get(clip.number) || [];
-    history.push({
+    const before = {
       ranges: copy(clip.ranges),
       cover: clip.cover, marks: [...clip.marks]
-    });
+    };
+    if (manual && Boolean(clip.ranges.length) !== Boolean(rows.length)) {
+      before.included = clip.included;
+      clip.included = rows.length > 0;
+    }
+    history.push(before);
     if (history.length > 40) history.shift();
     histories.set(clip.number, history);
     stop();
@@ -161,6 +183,7 @@
     sequence = null;
     recordingControl = null;
     video.pause();
+    by('play-edit').textContent = format() ? 'Quick preview' : 'Preview full reel';
     by('play-source').textContent = 'Play recording';
     by('play-from-here').textContent = 'Play from here';
     by('preview-range').textContent = 'Preview passage';
@@ -175,8 +198,9 @@
   }
 
   function position(t = playhead()) {
+    transcriptEditor?.position(t);
     if (pictureKey) applyPicture(t);
-    by('position').textContent = 'Recording ' + time(t) + ' · Reel ' + time(reelAt(clip.ranges, t)) + ' / ' + time(exportedLength(clip.ranges));
+    by('position').textContent = 'Recording ' + time(t) + ' · Output ' + time(reelAt(clip.ranges, t)) + ' / ' + time(exportedLength(clip.ranges));
     by('range-position').textContent = 'White bar at ' + time(t);
     by('play-from-here').disabled = t >= duration || video.ended;
     by('play-line').hidden = t < view[0] || t > view[1];
@@ -255,7 +279,14 @@
     if (inline) by('preview-range').textContent = 'Stop preview';
     resumeAfterSeek(playToken);
   }
-  by('play-edit').onclick = () => previewFinished();
+  by('play-edit').onclick = () => {
+    if (!format()) return previewFinished();
+    if (sequence) return stop();
+    if (unfinishedTrim()) return;
+    audition(clip.ranges);
+    by('play-edit').textContent = 'Stop preview';
+  };
+  by('preview-all').onclick = () => previewFinished();
   function toggleRecording(inline) {
     const control = by(inline ? 'play-from-here' : 'play-source');
     if (recordingControl === control) return stop();
@@ -303,10 +334,13 @@
   }
   function showTemplate() {
     const current = templateFor(clip);
+    by('cut-template').closest('label').hidden = !portrait();
+    by('use-template-sound').closest('label').hidden = !portrait();
+    editor.querySelector('.rs-template-note').hidden = !portrait();
     by('cut-template').options[0].textContent = 'Saved · '+clip.frozen.name;
     by('cut-template').value=clip.templateKey;
     by('use-template-sound').checked=!clip.soundOverride;
-    sound.set(clip.soundOverride || current.design.sound || silent, clip.number, !clip.soundOverride);
+    sound.set(clip.soundOverride || (portrait() && current.design.sound) || silent, clip.number, portrait() && !clip.soundOverride);
     soundLabel();
   }
   by('cut-template').onchange=e=>{
@@ -350,12 +384,13 @@
     if (!editor.dataset.picture) return;
     const fx = clip.effects, el = by('picture-status');
     by('auto-light').checked = !!fx.autoLight;
+    by('auto-speaker').closest('label').hidden = !canTrack(fx);
     by('auto-speaker').checked = !!fx.autoSpeaker;
-    const enabled = fx.autoLight || fx.autoSpeaker;
-    const valid = clip.ranges.length && total(clip.ranges) <= 120000;
-    const params = {ranges:clip.ranges, height:templateFor(clip).design.layout==='framed'?1360:1920, zoom:fx.zoom??100};
+    const enabled = fx.autoLight || (fx.autoSpeaker && canTrack(fx));
+    const valid = clip.ranges.length && (format() || total(clip.ranges) <= 120000);
+    const params = {ranges:clip.ranges, manualFormat:format(), height:portrait() && templateFor(clip).design.layout==='framed'?1360:1920, zoom:fx.zoom??100};
     const key = enabled && valid ? JSON.stringify(params) : '';
-    if (!key) el.textContent = enabled ? 'Select up to two minutes to preview adjustments.' : '';
+    if (!key) el.textContent = enabled ? (format() ? 'Add a passage to preview adjustments.' : 'Select up to two minutes to preview adjustments.') : '';
     if (key === pictureKey) return;
     by('picture-retry').hidden=true;
     pictureKey = key;
@@ -365,7 +400,7 @@
     el.textContent = 'Checking lighting and speaker position…';
     pictureTimer = setTimeout(async () => {
       try {
-        let task = await post(editor.dataset.picture, JSON.parse(key));
+        let task = await post(editor.dataset.picture, {...JSON.parse(key), pictureSession});
         while (pictureKey === key && ['queued','running'].includes(task.state)) {
           await new Promise(resolve => setTimeout(resolve, 1000));
           if (pictureKey !== key) return;
@@ -406,12 +441,17 @@
     lastLift = lift;
     video.style.filter=(lift?'url(#cut-light) ':'')+'brightness('+Math.pow(2,(compare?0:clip.exposure)/2.2)+') '+
         (framed?'contrast(1.018) saturate(.98) ':'')+'url(#cut-grade)';
-    const w=video.videoWidth, h=video.videoHeight, height=framed?1360:1920;
+    const w=video.videoWidth, h=video.videoHeight;
+    const canvasWidth = portrait() ? 1080 : format()==='original' ? w : 1920;
+    const height = framed ? 1360 : portrait() ? 1920 : format()==='original' ? h : 1080;
     if (!w || !h) return;
-    const track = shot && fx.autoSpeaker && !fx.fit;
+    const ratio = framed ? 9/16 : canvasWidth/height;
+    picture.style.aspectRatio = String(ratio);
+    picture.classList.toggle('wide-picture',ratio >= 1);
+    const track = shot && fx.autoSpeaker && canTrack(fx) && !fx.fit;
     const whole = track && !shot.points.length;
-    const scale=((fx.fit || whole) ? Math.min(1080/w,height/h) : Math.max(1080/w,height/h)/(framed ? .96 : 1))*(whole?1:(fx.zoom??100)/100)*(track && !whole ? (shot.scale??1) : 1);
-    const width=w*scale/1080, tall=h*scale/height;
+    const scale=((fx.fit || whole) ? Math.min(canvasWidth/w,height/h) : Math.max(canvasWidth/w,height/h)/(framed ? .96 : 1))*(whole?1:(fx.zoom??100)/100)*(track && !whole ? (shot.scale??1) : 1);
+    const width=w*scale/canvasWidth, tall=h*scale/height;
     const vertical=fx.vertical ?? (framed && !fx.fit ? 0 : 50);
     let x=(1-width)*clip.center/100, y=(1-tall)*vertical/100;
     if (whole) {x=(1-width)*.5; y=(1-tall)*.5;}
@@ -425,7 +465,9 @@
   }
 
   function look() {
-    const design=templateFor(clip).design, framed=design.layout==='framed';
+    const design=portrait() ? templateFor(clip).design :
+      {layout:'full', filter:'natural',strength:0,top:{},bottom:{}};
+    const framed=design.layout==='framed';
     const m=matrices[design.filter].map((v,i)=>matrices.natural[i]+design.strength*(v-matrices.natural[i])/100);
     by('cut-matrix').setAttribute('values',[...m.slice(0,3),0,0,...m.slice(3,6),0,0,...m.slice(6),0,0,0,0,0,1,0].join(' '));
     by('cut-picture').classList.toggle('framed',framed);
@@ -445,7 +487,7 @@
 
   function tabs() {
     by('clip-tabs').replaceChildren(...clips.map(c => {
-      const b = button('Reel ' + c.number + ' · ' + time(total(c.ranges)), () => {
+      const b = button((format() ? 'Video ' : 'Reel ') + c.number + ' · ' + time(exportedLength(c.ranges,c.effects)), () => {
         if (unfinishedTrim()) return;
         stop();
         closeRange();
@@ -507,10 +549,11 @@
     by('add').disabled = !valid || overlap === b - a;
     by('remove').disabled = !overlap;
     by('only').disabled = !valid;
-    by('remove').textContent = overlap ? 'Cut ' + elapsed(overlap) + ' from reel' : 'Cut from reel';
+    const target = format() ? 'video' : 'reel';
+    by('remove').textContent = (overlap ? 'Cut ' + elapsed(overlap) : 'Cut') + ' from ' + target;
     const hint = !valid ? 'Enter a start before the end, within the recording.' :
-      !trim && intent === 'cut' && !overlap ? 'This range contains no footage from your reel.' :
-      !trim && intent === 'add' && overlap === b - a ? 'This range is already in your reel.' : '';
+      !trim && intent === 'cut' && !overlap ? 'This range contains no included footage.' :
+      !trim && intent === 'add' && overlap === b - a ? 'This range is already included.' : '';
     by('range-hint').textContent = hint;
     by('range-hint').hidden = !hint;
     return valid;
@@ -629,7 +672,7 @@
   function passages() {
     const list = by('passages');
     list.replaceChildren();
-    if (!clip.ranges.length) list.textContent = 'Your reel has no passages yet. Mark a range to add footage.';
+    if (!clip.ranges.length) list.textContent = 'No passages yet. Mark a range to add footage.';
     for (const [i, {a,b,key,start,end}] of outputClock(clip.ranges).entries()) {
       if (key && !key.startsWith(a+'-')) {
         const details = document.createElement('details');
@@ -649,9 +692,9 @@
       const heading = document.createElement('strong');
       heading.textContent = 'Passage ' + (i + 1) + ' · ' + elapsed(b-a);
       const quote = document.createElement('p');
-      quote.className = 'passage-excerpt'; quote.dataset.excerpt = a + '-' + b; quote.hidden = true;
+      quote.translate = false; quote.className = 'passage-excerpt'; quote.dataset.excerpt = a + '-' + b; quote.hidden = true;
       const note = document.createElement('small');
-      note.textContent = 'Recording ' + time(a) + ' – ' + time(b) + ' · Reel ' + time(start) + ' – ' + time(end);
+      note.textContent = 'Recording ' + time(a) + ' – ' + time(b) + ' · Output ' + time(start) + ' – ' + time(end);
       const actions = document.createElement('div'); actions.className = 'cut-actions';
       actions.append(button('Trim', () => openRange([a,b])),
         button('Remove passage', () => finishChange(clip.ranges.filter(r => r[0] !== a), 'Passage removed.')));
@@ -668,7 +711,78 @@
     return true;
   }
 
+  let closingRequest = '';
+  async function showClosingWords(closing) {
+    const quote = by('ending-quote');
+    const key = closing ? clip.number+'-'+closing.join('-') : '';
+    if (closingRequest === key) return;
+    closingRequest = key;
+    quote.hidden = true;
+    if (!closing) return;
+    try {
+      const response = await fetch(editor.dataset.transcript+'?at='+(closing[1]-1));
+      if (!response.ok) return;
+      const {rows} = await response.json();
+      if (closingRequest !== key || !rows) return;
+      const start = Math.max(closing[0],closing[1]-8000);
+      const excerpt = rows.filter(row=>row.start<closing[1] && row.end>start)
+        .map(row=>row.words?.length ? row.words.filter(([a,b])=>a<closing[1] && b>start).map(w=>w[2]).join(' ') : row.text)
+        .join(' ');
+      quote.textContent = excerpt ? 'Transcript around the closing cut · '+excerpt : '';
+      quote.hidden = !excerpt;
+    } catch { /* Listening to the closing cut also works without an index. */ }
+  }
+  function voiceControls() {
+    by('auto-voice').checked = Boolean(clip.effects.autoVoice);
+    by('voice-gain').disabled = Boolean(clip.effects.autoVoice);
+    by('voice-gain').value = clip.effects.voiceGain || 0;
+    by('voice-level').textContent = clip.effects.autoVoice ? 'Automatic · up to +12 dB' : '+' + (clip.effects.voiceGain || 0) + ' dB';
+  }
+  by('voice-gain').oninput = e => {clip.effects.voiceGain = Number(e.target.value); touch(); voiceControls();};
+  by('auto-voice').onchange = e => {clip.effects.autoVoice = e.target.checked; touch(); voiceControls();};
+  function showFormat(length) {
+    by('project-format-label').textContent = format() ? 'Project format · Long video' : 'Project format';
+    by('whole-recording').hidden = !format() || !!clip.ranges.length;
+    const fmt = format(), shortLabel = 'Preview full reel';
+    by('play-edit').textContent = fmt ? 'Quick preview' : shortLabel;
+    by('preview-all').textContent = fmt ? 'Finished preview' : shortLabel;
+    by('full-preview-heading').textContent = fmt ? 'Finished video preview' : 'Full reel preview';
+    by('settings-label').textContent = fmt ? 'Video settings' : 'Reel settings';
+    by('stage-label').textContent = fmt ? 'Video preview' : 'Reel preview';
+    by('stage-shape').textContent = portrait() ? '9:16' : fmt === 'original' ? 'Original' : '16:9';
+    by('passage-heading').textContent = fmt ? 'Passages in your video' : 'Passages in your reel';
+    by('add').textContent = fmt ? 'Add marked range to video' : 'Add marked range to reel';
+    editor.querySelector('[data-edit="add"]').textContent = fmt ? 'Add to video' : 'Add to reel';
+    editor.querySelector('[data-edit="remove"]').textContent = fmt ? 'Remove from video' : 'Remove from reel';
+    // A full-HD estimate of 4 Mbps, scaled for smaller original recordings.
+    const pixels = video.videoWidth * video.videoHeight;
+    const factor = fmt === 'original' && pixels ? Math.min(1,pixels / (1920*1080)) : 1;
+    const mb = Math.ceil(length * (.16 + 3.84 * factor ** .82) / 8000);
+    const size = mb >= 1000 ? (mb / 1000).toFixed(1) + ' GB' : mb + ' MB';
+    by('manual-total').textContent = fmt ? 'Finished ' + time(length) + (length ? ' · estimated ' + size : '') : 'Short reel · ' + time(length) + ' / 2:00';
+    by('manual-note').textContent = (clips.length > 1 ? 'Format applies to all drafts. ' : '') +
+      (fmt ? 'Quick preview plays your cuts. Finished preview includes effects at reduced resolution. Saves to Long Videos.' :
+      'Need more time? Switch to a long video without losing your cuts.');
+  }
+  if (manual) {
+    by('whole-recording').onclick = () => {
+      if (!clip.ranges.length && !unfinishedTrim()) finishChange([[0,duration]], 'Full recording added.', [0,duration]);
+    };
+    const select = by('manual-format');
+    select.onchange = () => {
+      stop(); sound.stop(); touch(); refresh();
+    };
+    editor.querySelectorAll('[data-switch-long]').forEach(b => b.onclick = () => {
+      select.value = 'original';
+      select.onchange();
+      select.focus();
+      select.scrollIntoView({block:'center'});
+    });
+  }
+
   function refresh() {
+    voiceControls();
+    transcriptEditor?.sync(clip, exportedLength(clip.ranges), Boolean(histories.get(clip.number)?.length));
     clip.cover=clamp(clip.cover,0,Math.max(0,Math.min(total(clip.ranges),finished(clip.ranges))-40));
     for(const [id,key] of [['fade-in','fadeIn'],['fade-out','fadeOut'],['join-default','join']])by(id).value=(clip.effects[key]??0)/1000;
     if (by('ending-note')) {
@@ -676,6 +790,10 @@
       by('ending-note').textContent = suggested?.length ? 'Suggested ending in the recording: '+time(suggested.at(-1)[1]) :
         (clip.endingAdvice ? 'A complete conclusion could not be confirmed. Listen to the recording and adjust the cut.' : '');
       by('use-ending').hidden=!suggested?.length || JSON.stringify(suggested)===JSON.stringify(clip.ranges);
+      const closing=(suggested?.length ? suggested : clip.ranges).at(-1);
+      showClosingWords(closing);
+      by('listen-ending').disabled=!closing;
+      by('listen-ending').onclick=()=>audition([[Math.max(closing[0],closing[1]-8000),closing[1]]]);
       by('use-ending').onclick=()=>finishChange(copy(suggested),'Suggested closing cut applied.');
     }
     showTemplate();
@@ -683,13 +801,18 @@
     by('starting-excerpt').hidden = !clip.excerpt;
     by('excerpt-text').textContent = clip.excerpt;
     by('include').checked = clip.included;
+    if (manual) {
+      by('include').disabled = !clip.ranges.length;
+      by('open-passages').textContent = clip.ranges.length ? 'Edit passages' : 'Mark first passage';
+    }
     by('exposure').value = clip.exposure;
     by('center').value = clip.center;
-    by('cover-time').textContent = clip.effects.autoCover ? 'Automatic · clear frame from the reel' : time(coverTime()) + ' into reel';
+    by('cover-time').textContent = clip.effects.autoCover ? 'Automatic · clear frame' : time(coverTime()) + ' into video';
     const topicReel = editor.dataset.topicReel === 'topic_reels';
     const length = exportedLength(clip.ranges);
-    by('cut-length').textContent = 'Reel length ' + time(length) + (topicReel ? ' · Target 1:30–2:00' : ' · ' + time(total(clip.ranges)) + ' of 2:00 footage used');
-    by('cut-length').classList.toggle('over-budget', length > 120000 || (topicReel ? finished(clip.ranges) < 90000 : total(clip.ranges) > 120000));
+    if (manual) showFormat(length);
+    by('cut-length').textContent = format() ? 'Finished video ' + time(length) + ' · ' + time(total(clip.ranges)) + ' selected' : 'Reel length ' + time(length) + (topicReel ? ' · Target 1:30–2:00' : ' · ' + time(total(clip.ranges)) + ' of 2:00 footage used');
+    by('cut-length').classList.toggle('over-budget', !format() && (length > 120000 || (topicReel ? finished(clip.ranges) < 90000 : total(clip.ranges) > 120000)));
     by('undo').hidden = !histories.get(clip.number)?.length;
     keptBands();
     markView();
@@ -755,42 +878,67 @@
     if(Math.abs(pictureDrag.dy)>1)clip.effects.vertical=clamp(pictureDrag.vertical+100*(e.clientY-pictureDrag.y)/pictureDrag.dy,0,100);
     by('center').value=clip.center;touch();look();};
   aperture.onlostpointercapture=()=>{pictureDrag=null;};
-  let previewToken=0;
-  function closeFinished(){previewToken++;by('finished-player').pause();by('finished-dialog').close();}
-  by('close-finished').onclick=closeFinished;
-  by('finished-dialog').onclose=()=>by('finished-player').pause();
-  async function previewFinished(offset=0,still=false,proposal=null){
+  let previewToken = 0;
+  const dialog = by('finished-dialog'), player = by('finished-player');
+  function closeFinished() { dialog.close(); }
+  by('close-finished').onclick = closeFinished;
+  dialog.onclose = () => { ++previewToken; player.pause(); player.removeAttribute('src'); player.load(); };
+  async function previewFinished(offset=0, still=false, proposal=null, original=false) {
     if (unfinishedTrim()) return;
-    stop();placePicture(false);const number=clip.number,key=++previewToken;
-    const out=by(proposal ? 'extension-preview-status' : 'finished-status');
-    if(!proposal && (dirty || !saved)){await save('draft');if(dirty||!saved)return;}
-    const requestedRevision=revision;
-    try{
-      const body = {number, revision};
-      if (proposal) {
-        const anchor = sourceAt(clip.ranges,clip.cover);
-        const cover = clip.effects.autoCover ? 0 : clamp(reelAt(proposal.ranges,anchor),0,Math.max(0,finished(proposal.ranges)-40));
-        body.proposal = {...clip, frozen:undefined, ranges:proposal.ranges, cover,
-          selectedDesign:clip.templateKey==='current' ? undefined : templateFor(clip).design};
-      }
-      const {id}=await post(editor.dataset.finished,body);
-      const url=editor.dataset.finished+'?id='+id;
-      out.textContent='Preparing finished preview…';
-      const current = () => key === previewToken && revision === requestedRevision && number === clip.number &&
-        (proposal ? by('extension-preview')?.dataset.selection === proposal.selection : !dirty);
-      while(current()){
-        const r=await fetch(url+'&status=1',{cache:'no-store'});if(!r.ok)throw Error('Preview expired. Play the reel again.');
-        const {state}=await r.json();
-        if(state==='done' && current()){
-          const player=by('finished-player');player.src=url;
-          player.onloadedmetadata=()=>{player.currentTime=offset;if(!still)player.play().catch(()=>{});};
-          by('finished-dialog').showModal();out.textContent='';return;
+    stop(); placePicture(false);
+    const key = ++previewToken, number = clip.number, generation = generations.get(number);
+    const requestedRevision = revision;
+    const current = () => key === previewToken && dialog.open && number === clip.number &&
+      revision === requestedRevision && generations.get(number) === generation &&
+      (!proposal || by('extension-preview')?.dataset.selection === proposal.selection);
+    const ranges = proposal?.ranges || clip.ranges;
+    const cover = proposal && !clip.effects.autoCover ? clamp(reelAt(ranges,sourceAt(clip.ranges,clip.cover)),0,Math.max(0,finished(ranges)-40)) : clip.cover;
+    const effects = {...clip.effects};
+    if (original) Object.assign(effects, {autoVoice:false, voiceGain:0});
+    const row = {...clip, ranges, effects, cover, frozen:undefined,
+      selectedDesign:clip.templateKey==='current' ? undefined : templateFor(clip).design};
+    const clock = outputClock(ranges, effects);
+    const progress = by('preview-progress'), nav = by('preview-navigation');
+    player.pause(); player.hidden=true; nav.hidden=true;
+    progress.textContent='Preparing the preview with your current edits…';
+    if (!dialog.open) dialog.showModal();
+    try {
+      const {id} = await post(editor.dataset.finished, {number,revision,manualFormat:format(),proposal:row});
+      const url = editor.dataset.finished+'?id='+id;
+      while (current()) {
+        const r = await fetch(url+'&status=1',{cache:'no-store'});
+        if (!r.ok) throw Error('Preview expired. Close it and try again.');
+        const {state,voiceGain,message} = await r.json();
+        if (format() && state === 'queued') progress.textContent = 'Preview queued. You can close this window and reopen it while processing continues.';
+        if (message && state === 'running') progress.textContent = message;
+        if (!current()) break;
+        if (state === 'done') {
+          let index=0;
+          function updatePassage() {
+            index = Math.max(0,clock.findLastIndex(p=>p.start <= player.currentTime*1000));
+            const p=clock[index];
+            by('preview-passage').textContent='Passage '+(index+1)+' of '+clock.length+' · Recording '+time(p.a)+'–'+time(p.b);
+            by('preview-prev').disabled=index===0;
+            by('preview-next').disabled=index===clock.length-1;
+          }
+          by('preview-prev').onclick=()=>{player.currentTime=clock[index-1].start/1000;};
+          by('preview-next').onclick=()=>{player.currentTime=clock[index+1].start/1000;};
+          by('preview-edit').hidden=Boolean(proposal);
+          by('preview-edit').onclick=()=>{closeFinished();openRange(ranges[index]);};
+          const ab=by('preview-compare');
+          ab.hidden=!(clip.effects.autoVoice || clip.effects.voiceGain);
+          ab.textContent=original ? 'Hear with boost' : 'Hear without boost';
+          ab.onclick=()=>previewFinished(player.currentTime,player.paused,proposal,!original);
+          progress.textContent=ab.hidden ? '' : original ? 'Original audio level' : 'Original audio boost: +'+(voiceGain || 0)+' dB';
+          player.ontimeupdate=updatePassage;
+          player.onloadedmetadata=()=>{if(current()){player.currentTime=offset;updatePassage();if(!still)player.play().catch(()=>{});}};
+          player.hidden=false; nav.hidden=false; player.src=url; updatePassage(); return;
         }
-        if(['failed','cancelled'].includes(state))throw Error('Preview interrupted. Play the reel to retry.');
-        await new Promise(resolve=>setTimeout(resolve,1600));
+        if (['failed','cancelled'].includes(state)) throw Error(message || 'Preview interrupted. Close it and try again.');
+        await new Promise(resolve=>setTimeout(resolve,1200));
       }
-      out.textContent='';
-    }catch(e){out.textContent=e.message;}
+      if (key===previewToken && dialog.open) progress.textContent='The draft changed. Close this preview and reopen it.';
+    } catch(e) {if(key===previewToken) progress.textContent=e.message;}
   }
   by('reset-ev').onclick = () => {
     clip.exposure = 0;
@@ -810,7 +958,10 @@
     touch();
     refresh();
   };
-  by('open-passages').onclick = () => focusHeading(by('range-editor').hidden ? 'passage-heading' : 'range-heading');
+  by('open-passages').onclick = () => {
+    if (manual && !clip.ranges.length && by('range-editor').hidden) openRange(null);
+    else focusHeading(by('range-editor').hidden ? 'passage-heading' : 'range-heading');
+  };
   by('open-topic').onclick = () => {
     by('ai-panel').open = true;
     by('ai-panel').querySelector('summary').scrollIntoView({block:'start'});
@@ -839,23 +990,24 @@
     if (trimMarks) finishChange(clip.ranges.map(r => r[0] === selectedPassage ? trimMarks : r), 'Passage timing updated.', trimMarks);
   };
   by('only').onclick = () => finishChange([clip.marks], 'All passages replaced with the marked range.');
-  by('add').onclick = () => finishChange([...clip.ranges, clip.marks], 'Marked footage added to the reel.');
+  by('add').onclick = () => finishChange([...clip.ranges, clip.marks], 'Marked footage added.');
   by('remove').onclick = () => {
     const [lo, hi] = clip.marks;
     finishChange(clip.ranges.flatMap(([a, b]) => [
       [a, Math.min(b, lo)], [Math.max(a, hi), b]
-    ].filter(([x, y]) => y > x)), 'Marked footage cut from the reel.');
+    ].filter(([x, y]) => y > x)), 'Marked footage removed.');
   };
-  by('undo').onclick = () => {
+  function undoPassages(focus=true) {
     const before = histories.get(clip.number)?.pop();
     if (before) {
       stop(); closeRange();
       Object.assign(clip, before);
       touch(); refresh();
       by('passage-feedback').textContent = 'Previous passages restored.';
-      focusHeading('passage-heading');
+      if(focus) focusHeading('passage-heading');
     }
-  };
+  }
+  by('undo').onclick=()=>undoPassages();
 
   function draw() {
     const canvas = by('track-art');
@@ -988,7 +1140,7 @@
     editor.inert = true;
     try {
       const result = await post(editor.dataset.save, {
-        action,
+        action, manualFormat:format(),
         reviewedEnding:by("reviewed-ending")?.checked === true,
         revision,
         clips:clips.map(c=>({...c, frozen:undefined, selectedDesign:c.templateKey==='current'?undefined:templateFor(c).design}))
@@ -1109,13 +1261,13 @@
         finishChange(picked, 'Reel passages replaced with your selection.');
         return;
       }
-      if (finishChange([...clip.ranges, ...picked], 'Selected footage added to your reel.')) {
+      if (finishChange([...clip.ranges, ...picked], 'Selected footage added.')) {
         // Further picks from this search can be added until another edit changes the draft.
         topicAddGenerations.set(task.id, generations.get(clip.number));
         aiStatus();
       }
     }
-    const add = button('Add selected to reel', () => changePassages(true));
+    const add = button(format() ? 'Add selected to video' : 'Add selected to reel', () => changePassages(true));
     add.className = 'btn btn-primary';
     const extend = button('Extend to 1 minute', () => requestExtension(false));
     extend.id = 'topic-extend';
@@ -1202,7 +1354,7 @@
       else if (!extra) hint.textContent = 'All selected footage is already in this reel.';
       else {
         hint.textContent = 'Adds ' + elapsed(extra) + ' of new footage.';
-        if (combinedLength > 120000) hint.textContent += ' The draft would contain ' + time(combinedLength) + ' of footage. Trim to 2:00 before rendering.';
+        if (!format() && combinedLength > 120000) hint.textContent += ' The draft would contain ' + time(combinedLength) + ' of footage. Trim to 2:00 before rendering.';
       }
     }
 
@@ -1225,7 +1377,9 @@
       });
       checks.set(id, {input, row});
       if (selected.has(id)) selected.set(id, row);
-      label.append(input, row.text || times);
+      const excerpt = document.createElement('span');
+      excerpt.translate = false; excerpt.textContent = row.text || times;
+      label.append(input, excerpt);
       const audio = document.createElement('div');
       audio.className = 'cut-actions';
       const listen = button(times, () => audition([[row.start, row.end]]));
@@ -1316,7 +1470,9 @@
       };
       const description = document.createElement('span'), why = document.createElement('strong');
       why.textContent = time(row.start) + '–' + time(row.end) + ' · ' + row.reason;
-      description.append(why, document.createElement('br'), row.text);
+      const excerpt = document.createElement('span');
+      excerpt.translate = false; excerpt.textContent = row.text;
+      description.append(why, document.createElement('br'), excerpt);
       label.append(input, description); list.append(label);
     }
     progress.textContent = task.result.message || (pending ? 'Checking related speech…' :
@@ -1370,7 +1526,7 @@
       seek(clip.marks[0]);
       applyingInitial = false;
     }
-    if (!dirty && selectedPassage === null) {
+    if (!dirty && selectedPassage === null && !dialog.open && !by('transcript-panel').open) {
       apply();
       return;
     }
@@ -1406,7 +1562,27 @@
       /* Manual editing works while the worker or network is unavailable. */ }
   }
   video.addEventListener('loadedmetadata', () => {
+    if (manual) showFormat(exportedLength(clip.ranges));
     look(); seek(pendingSeek ?? clip.ranges[0]?.[0] ?? clip.marks[0]); pendingSeek = null;
+  });
+  transcriptEditor = window.reelTranscriptEditor({
+    url:editor.dataset.transcript, time, playhead, stop, duration, playing:()=>!video.paused, seek:t=>{stop(); seek(t);}, audition,
+    undo:()=>undoPassages(false),
+    apply(action, [lo,hi]) {
+      if(unfinishedTrim()) return false;
+      let next = [[lo,hi]];
+      if(action==='add') next=[...clip.ranges,...next];
+      if(action==='remove') next=clip.ranges.flatMap(([a,b])=>[
+        [a,Math.min(b,lo)], [Math.max(a,hi),b]
+      ].filter(([start,end])=>end>start));
+      if (JSON.stringify(combine(copy(next))) === JSON.stringify(clip.ranges)) {
+        by('transcript-mark').textContent = action==='remove' ? 'This selection is already excluded.' : 'This selection is already included.';
+        return false;
+      }
+      const changed = setRanges(next,[lo,hi]);
+      if (!changed) by('transcript-mark').textContent=by('timeline-message').textContent;
+      return changed;
+    }
   });
   refresh();
   magnify(1);

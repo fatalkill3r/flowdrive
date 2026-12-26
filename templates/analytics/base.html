@@ -1,0 +1,15 @@
+{% extends "base/base.html" %}{% load static %}
+{% block title %}Analytics · {{ PRODUCT_NAME }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'css/analytics.css' %}">
+<div class="insights">
+<header class="ins-head"><div><h1>Analytics</h1><p>{{ day|date:"j M Y" }} – {{ last|date:"j M Y" }} · IST</p></div>
+<a class="btn btn-light" href="{% querystring format='csv' page=None %}" {% if subject %}hidden{% endif %}>Download CSV</a></header>
+<nav class="ins-nav" aria-label="Analytics reports">
+<a href="{% url 'analytics:reels' %}?days={{ days }}" {% if section == 'reels' %}aria-current="page"{% endif %}>Reels &amp; audience</a>
+{% if platform %}<a href="{% url 'analytics:users' %}?days={{ days }}" {% if section == 'users' %}aria-current="page"{% endif %}>Users &amp; activity</a>{% endif %}
+</nav>
+<nav class="ins-periods" aria-label="Reporting period">{% for n in periods %}<a href="{% querystring days=n page=None %}" {% if n == days %}aria-current="true"{% endif %}>{% if n == 1 %}Today{% else %}{{ n }} days{% endif %}</a>{% endfor %}</nav>
+{% block report %}{% endblock %}
+</div>
+{% endblock %}

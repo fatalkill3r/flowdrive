@@ -1,4 +1,5 @@
 import hashlib, os, uuid
+from contextlib import contextmanager
 from pathlib import Path
 from django.conf import settings
 from django.db import transaction
@@ -13,13 +14,47 @@ def _safe_path(relative):
     if root not in path.parents: raise StorageError("Invalid storage path")
     return path
 
-def save_file(uploaded, user, *, storage_token=None):
+@contextmanager
+def stage_video(path, storage_token, check_active):
+    """Copy large outputs on the storage volume before taking SQLite's write lock."""
+    token = str(uuid.UUID(str(storage_token)))
+    target = _safe_path(Path(token[:2]) / ("." + token + ".part"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    size = path.stat().st_size
+    if size > settings.FILEBOX_MAX_UPLOAD_BYTES:
+        raise StorageError("Video exceeds the file size limit. Choose less footage.")
+    digest = hashlib.sha256()
+    try:
+        # A single media worker owns the token. Discard any interrupted partial copy.
+        target.unlink(missing_ok=True)
+        with path.open("rb") as source, target.open("xb") as output:
+            for i, data in enumerate(iter(lambda: source.read(1024 * 1024), b"")):
+                if i % 32 == 0:
+                    check_active()
+                digest.update(data)
+                output.write(data)
+        if target.stat().st_size != size:
+            raise StorageError("The video copy was interrupted. Retry the batch.")
+        yield target, digest.hexdigest()
+    finally:
+        target.unlink(missing_ok=True)
+
+
+def save_file(uploaded, user, *, storage_token=None, staged=None):
     profile = Profile.objects.select_for_update().get(user=user)
     size = uploaded.size
     if size > settings.FILEBOX_MAX_UPLOAD_BYTES: raise StorageError("File exceeds the upload size limit.")
     if profile.storage_used + size > profile.storage_quota: raise QuotaExceeded("Storage limit exceeded. Delete some files or contact your administrator.")
     token = str(uuid.UUID(str(storage_token)) if storage_token else uuid.uuid4()); relative = str(Path(token[:2]) / token); target = _safe_path(relative)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if staged:
+        partial, checksum = staged
+        if partial != target.with_name("." + token + ".part") or partial.stat().st_size != size:
+            raise StorageError("The staged video does not match this export.")
+        partial.replace(target)
+        profile.storage_used += size
+        profile.save(update_fields=["storage_used"])
+        return token, relative, checksum
     digest = hashlib.sha256()
     try:
         with target.open("xb") as output:

@@ -1,0 +1,23 @@
+{% extends "analytics/base.html" %}
+{% block report %}
+<form class="ins-filters" method="get"><input type="hidden" name="days" value="{{ days }}">
+<label>Recording or reel<input name="q" type="search" value="{{ query }}"></label>
+<label>Channel<select name="channel"><option value="">All channels</option>{% for key,name in channels %}<option value="{{ key }}" {% if key == channel %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<label>Created by<select name="origin"><option value="">Everyone</option><option value="manual" {% if origin == 'manual' %}selected{% endif %}>Studio users</option><option value="automation" {% if origin == 'automation' %}selected{% endif %}>Channel automation</option></select></label>
+<label>Workspace<select name="workspace"><option value="">All workspaces</option><option value="shared" {% if workspace == 'shared' %}selected{% endif %}>Shared Reels</option><option value="personal" {% if workspace == 'personal' %}selected{% endif %}>My Reels</option></select></label>
+<label>Sort reels by<select name="sort"><option value="views">Most views</option><option value="downloads" {% if sort == 'downloads' %}selected{% endif %}>Most downloads</option><option value="recent" {% if sort == 'recent' %}selected{% endif %}>Recently saved</option></select></label>
+<button class="btn btn-primary">Apply filters</button></form>
+<section class="ins-cards" aria-label="Reel metrics">
+<div><span>Reels created</span><strong>{{ created }}</strong><small>{{ manual }} by users · {{ automated }} automated</small></div>
+<div><span>Views</span><strong>{{ totals.views }}</strong><small>{{ totals.opens }} reel page opens</small></div>
+<div><span>Downloads started</span><strong>{{ totals.downloads }}</strong><small>{{ totals.zip_downloads }} additional ZIP inclusions</small></div>
+<div><span>Completion rate</span><strong>{{ totals.completion_rate }}%</strong><small>Viewed at least 90% of the reel</small></div>
+</section>
+{% include "analytics/trend.html" with heading="Views over time" %}
+<section class="ins-panel"><h2>Reel creation</h2><dl class="ins-facts">
+<div><dt>Projects started</dt><dd>{{ projects }}</dd></div><div><dt>Draft saves</dt><dd>{{ drafts }}</dd></div><div><dt>User render requests</dt><dd>{{ requested }}</dd></div><div><dt>Render attempts</dt><dd>{{ attempts }}</dd></div><div><dt>Failed renders</dt><dd>{{ failures }}</dd></div><div><dt>Average render time</dt><dd>{% if average_render != None %}{{ average_render }} sec{% else %}—{% endif %}</dd></div><div><dt>Request to saved output</dt><dd>{% if request_time != None %}{{ request_time }} sec{% else %}—{% endif %}</dd></div></dl></section>
+<section class="ins-panel"><h2>Reel performance</h2><div class="ins-scroll"><table><thead><tr><th>Reel and source recording</th><th>Opens</th><th>Views</th><th>Downloads</th></tr></thead><tbody>
+{% for c in page %}<tr><td><a href="{% url 'analytics:reel' c.output_key %}?days={{ days }}">{{ c.title }}</a><small>{{ c.job.title }} · {{ c.saved_at|date:"j M Y" }}</small></td><td>{{ c.opens }}</td><td>{{ c.views }}</td><td>{{ c.downloads }}</td></tr>{% empty %}<tr><td colspan="4">No saved reels match these filters.</td></tr>{% endfor %}
+</tbody></table></div>{% include "analytics/pager.html" %}</section>
+<p class="ins-note">Creation totals use saved reel records. Audience and render-event tracking began {{ rollout|date:"j M Y H:i"|default:"with this release" }} IST. A view requires three seconds played, or the full length of a shorter reel.</p>
+{% endblock %}

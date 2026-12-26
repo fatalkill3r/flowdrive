@@ -1,0 +1,15 @@
+{% for field,choices in rows %}
+<div class="merge-field{% if field.name == 'title' or field.name == 'commentator' or field.name == 'publisher' or choices|length > 1 %} wide{% endif %}">
+  <label for="{{ field.id_for_label }}">{{ field.label }}
+    {% if choices|length > 1 %}<span class="pill returned">Check differences</span>{% endif %}
+  </label>
+  {% if field.name == 'editor' and check_editor %}<small>The scan also lists this editor as a commentator. Check the printed credit before filling this field.</small>{% endif %}
+  {{ field }}{{ field.errors }}
+  {% if choices|length > 1 or field.name == "editor" and check_editor %}
+  <details class="g-choices">
+    <summary>{% if choices|length == 1 %}View original reading{% else %}Compare {{ choices|length }} readings{% endif %}</summary>
+    {% for value in choices %}<button type="button" class="gbtn" data-fill="{{ field.id_for_label }}" value="{{ value }}"><i class="bi bi-arrow-up-circle"></i> {{ value }}</button>{% endfor %}
+  </details>
+  {% endif %}
+</div>
+{% endfor %}

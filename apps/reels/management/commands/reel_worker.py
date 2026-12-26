@@ -23,6 +23,18 @@ def work_topics():
         time.sleep(0.35)
 
 
+def work_manual():
+    # Only this thread mutates a manual project's media directory.
+    while True:
+        close_old_connections()
+        try:
+            if process_next(manual_only=True):
+                continue
+        except Exception:
+            logging.getLogger("filebox").exception("Could not process a manual video project")
+        time.sleep(1)
+
+
 def work_topic_scans():
     while True:
         close_old_connections()
@@ -50,11 +62,12 @@ class Command(BaseCommand):
                     shutil.rmtree(stage)
             threading.Thread(target=work_topics, name="reel-topics", daemon=True).start()
             threading.Thread(target=work_topic_scans, name="reel-topic-scans", daemon=True).start()
+            threading.Thread(target=work_manual, name="manual-videos", daemon=True).start()
             cleanup_at = 0
             while True:
                 close_old_connections()
                 if time.monotonic() >= cleanup_at:
                     expire_drafts()
                     cleanup_at = time.monotonic() + 3600
-                if not process_next():
+                if not process_next(manual_only=False):
                     time.sleep(2)

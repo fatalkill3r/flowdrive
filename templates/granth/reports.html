@@ -1,0 +1,27 @@
+{% extends 'granth/base.html' %}{% block inventory %}
+<section class="g-card narrow"><h2>Export inventory</h2>
+<form class="g-row" method="get">
+{% for k,v in filters %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+<label class="g-grow">Report<select name="report" id="report-type">{% for k,v in reports %}<option value="{{ k }}" {% if report == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<noscript><button class="gbtn">Show fields</button></noscript></form>
+<p class="g-note">{% if scans %}<strong>{{ count }} scan{{ count|pluralize }} · {{ photo_count }} photo{{ photo_count|pluralize }}</strong> · {% if report == 'my_scans' %}Only your uploads{% else %}All contributors{% endif %}
+<br>Includes drafts, pending reviews and approved scans across all batches. Combined photos share one row. Skipped entries are excluded.
+<br>Quantities reflect each entry. For approved shelf totals, choose Physical inventory.
+{% elif report == 'pending' %}{{ count }} pending entries · All contributors{% else %}{{ count }} edition{{ count|pluralize }} in scope{% for k,v in filters %} · {% if k == 'ids' %}Selected records{% else %}{{ k|capfirst }} = {{ v }}{% endif %}{% endfor %}{% endif %}
+{% if report == 'physical' %}<br>One row per counted shelf. For records without shelf counts, use the edition catalogue.{% endif %}
+{% if not scans and perms.granth.record_granth %}<br>Looking for drafts? <a href="{% url 'granth:reports' %}?report=my_scans">Export my scanned Granths</a>{% endif %}</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="report" value="{{ report }}">
+{% for k,v in filters %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+<div class="g-row"><label class="tick"><input type="radio" name="fmt" value="xlsx" checked> Excel (.xlsx)</label><label class="tick"><input type="radio" name="fmt" value="csv"> CSV (UTF-8)</label></div>
+{% if scans and photo_count %}
+{% if count <= photo_limit %}<label class="tick" id="include-photos"><input name="thumbs" type="checkbox" checked> Include all photographs in Excel</label>
+{% else %}<p>Excel photographs are available for up to {{ photo_limit }} scans per report.</p>{% endif %}
+{% elif report == 'physical' or report == 'catalogue' or report == 'digital' %}<label class="tick" id="include-photos"><input name="thumbs" type="checkbox"> Include cover thumbnails in Excel (up to {{ photo_limit }} editions)</label>{% endif %}
+<details><summary>Choose columns ({{ cols|length }})</summary>
+<div class="g-row"><button type="button" class="gbtn" data-columns="all">Select all</button><button type="button" class="gbtn" data-columns="none">Clear</button></div>
+<div class="g-grid">{% for k,v in cols %}<label class="tick"><input type="checkbox" name="column" checked value="{{ k }}">{{ v }}</label>{% endfor %}</div>
+</details>
+<p>Report files are available in My jobs for 24 hours. Record links require sign-in.</p>
+<button class="gbtn primary">Create report</button>
+</form></section>
+{% endblock %}

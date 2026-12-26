@@ -265,10 +265,10 @@ def steady_points(times, boxes, viewport, envelope_bounds, start, end):
     return points
 
 
-def frame_passage(shots, size, height, zoom):
+def frame_passage(shots, size, height, zoom, width=1080):
     w, h = size
-    scale = max(1080 / w, height / h) / (0.96 if height == 1360 else 1) * zoom / 100
-    uncropped = np.array([1080 / (w * scale), height / (h * scale)])
+    scale = max(width / w, height / h) / (0.96 if (width, height) == (1080, 1360) else 1) * zoom / 100
+    uncropped = np.array([width / (w * scale), height / (h * scale)])
     measurements = []
     factor = 1.0
     for shot in shots:
@@ -301,19 +301,21 @@ def frame_passage(shots, size, height, zoom):
     return result
 
 
-def analyze(media, ranges, cache, height=1920, zoom=100):
+def analyze(media, ranges, cache, height=1920, zoom=100, width=1080, report=None):
     cv2.setNumThreads(2)
     detector = None
     cache.mkdir(exist_ok=True)
     stat = media.stat()
     size = source_size(media)
     result = []
-    for begin, end in ranges:
+    for index, (begin, end) in enumerate(ranges, 1):
+        if report:
+            report(f"Checking picture · section {index} of {len(ranges)}")
         identity = f"{PICTURE_VERSION}:{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{begin}:{end}"
         path = cache / (hashlib.sha256(identity.encode()).hexdigest() + ".json")
         if path.exists():
             result.extend(
-                frame_passage(json.loads(path.read_text()), size, height, zoom)
+                frame_passage(json.loads(path.read_text()), size, height, zoom, width)
             )
             continue
         if detector is None:
@@ -327,7 +329,7 @@ def analyze(media, ranges, cache, height=1920, zoom=100):
         with tempfile.NamedTemporaryFile(mode="w", dir=cache, delete=False) as f:
             json.dump(shots, f)
         Path(f.name).replace(path)
-        result.extend(frame_passage(shots, size, height, zoom))
+        result.extend(frame_passage(shots, size, height, zoom, width))
     return result
 
 
@@ -339,12 +341,12 @@ def switches(entries):
     return f"if(lt(t,{entries[mid][0]:.3f}),{switches(entries[:mid])},{switches(entries[mid:])})"
 
 
-def shot_filter(shots, begin, end, w, h, height, clip):
+def shot_filter(shots, begin, end, w, h, height, clip, width=1080):
     fx, center = clip["effects"], clip["center"]
     shots = [s for s in shots if begin <= s["start"] < end]
 
     def framing(effects, subject=None):
-        return geometry(w, h, 1080, height, center, effects, subject)
+        return geometry(w, h, width, height, center, effects, subject)
 
     chain = framing(fx)
     if fx.get("autoSpeaker") and shots and not fx.get("fit"):
@@ -370,7 +372,7 @@ def shot_filter(shots, begin, end, w, h, height, clip):
                 if len(pts) > 1:
                     values.append(((pts[-1][0] - begin) / 1000, str(pts[-1][k])))
         full = geometry(
-            w, h, 1080, height, 50, {**fx, "fit": True, "zoom": 100, "vertical": 50}
+            w, h, width, height, 50, {**fx, "fit": True, "zoom": 100, "vertical": 50}
         )
         if all(value == "1" for _, value in wide):
             chain = full

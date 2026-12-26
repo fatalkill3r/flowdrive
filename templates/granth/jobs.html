@@ -1,0 +1,6 @@
+{% extends 'granth/base.html' %}{% block inventory %}
+<section class="g-card"><h2>My jobs</h2><p>Scans, spreadsheet imports and report downloads</p>
+{% for job in items %}<article class="g-row g-book"><div class="g-grow"><a class="g-title" href="{% url 'granth:batch' job.uuid %}">{{ job.name }}</a><small>{{ job.kind|capfirst }} · {{ job.created|date:"d M Y, H:i" }}</small></div>
+<span class="pill {{ job.state }}">{{ job.state|capfirst }}</span></article>
+{% empty %}<div class="g-empty">You have no jobs yet.</div>{% endfor %}{% include 'granth/page.html' %}</section>
+{% endblock %}

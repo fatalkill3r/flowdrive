@@ -1,5 +1,10 @@
+import json
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
+
 from .test_support import studio_user
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from apps.files.models import File, Folder
@@ -41,6 +46,30 @@ class SpokenSearchTests(TestCase):
 
     def search(self, q):
         return self.client.get(reverse("reels:spoken"), {"q": q})
+
+    def test_index_skips_unverified_youtube_scratch_transcripts(self):
+        from .transcripts import index
+
+        job = ReelJob.objects.create(creator=self.owner, youtube_id="abcdefghijk", media_digest="version", title="Talk")
+        with tempfile.TemporaryDirectory() as tmp, override_settings(REEL_WORK_ROOT=Path(tmp) / "reels"):
+            work = Path(tmp) / "recording"
+            (work / "sources").mkdir(parents=True)
+            (work / "sources/video.mp4").touch()
+            (work / "transcript.json").write_text('[[0, 3, "translated text"]]')
+            (work / "captions.json3").write_text('{"events":[]}')
+            for hint, meta in [("auto", {}), ("hi", {"caption_language": "hi", "audio_language": "hi"})]:
+                (work / "meta.json").write_text(json.dumps(meta))
+
+                def media(args, **kwargs):
+                    stage = Path(args[-1])
+                    self.assertFalse((stage / "transcript.json").exists())
+                    self.assertEqual((stage / "captions.json3").exists(), bool(meta))
+                    options = json.loads((stage / "options.json").read_text())
+                    self.assertEqual(options.get("audio_language"), meta.get("audio_language"))
+                    (stage / "indexed.json").write_text(json.dumps(self.data))
+
+                with patch("apps.reels.transcripts.subprocess.run", side_effect=media):
+                    index(document(job=job, language=hint), work)
 
     def test_hindi_english_boundary_duplicate_and_revision(self):
         publish(self.doc, self.data)
@@ -126,3 +155,65 @@ class SpokenSearchTests(TestCase):
         self.assertEqual(timeline([[0, 500], [500, 1000], [1500, 1540]], {"join": 1000})[1], [0, 0])
         counts, joins = timeline([[0, 600], [700, 800], [1500, 1800]], {"join": 1000})
         self.assertGreaterEqual(sum(counts) - sum(joins), 30)
+
+
+class HindiIndexTests(TestCase):
+    def test_failed_quality_check_preserves_previous_search(self):
+        from .hindi_speech import UnclearSpeech
+        from .models import Transcript
+
+        user = studio_user("hi-test")
+        doc = Transcript.objects.create(key="hi-test", owner=user, language="hi")
+
+        def data(text):
+            return {
+                "duration": 10,
+                "segments": [[0, 10, text]],
+                "phrases": [[0, 10, text]],
+                "provenance": "whisper-hi-stable",
+            }
+
+        publish(doc, data("आठ मूल गुण"))
+        old_id = doc.passages.get().pk
+        with self.assertRaises(UnclearSpeech):
+            publish(doc, data("आठ मूल ग�ण"))
+        self.assertEqual(doc.passages.get().pk, old_id)
+        self.assertEqual(doc.passages.get().text, "आठ मूल गुण")
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "ready")
+
+    def test_index_error_blocks_automatic_clip_selection(self):
+        from .hindi_speech import UnclearSpeech
+        from .transcripts import index
+
+        owner = studio_user("index-test")
+        job = ReelJob.objects.create(
+            creator=owner, youtube_id="abcdefghijk", media_digest="v2", title="Talk"
+        )
+        doc = document(job=job, language="hi")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            override_settings(REEL_WORK_ROOT=Path(tmp) / "reels"),
+        ):
+            work = Path(tmp) / "recording"
+            (work / "sources").mkdir(parents=True)
+            (work / "sources/video.mp4").touch()
+
+            def media(args, **kwargs):
+                stage = Path(args[-1])
+                self.assertEqual(
+                    json.loads((stage / "options.json").read_text())["replay_id"],
+                    job.youtube_id,
+                )
+                (stage / "indexed.json").write_text(
+                    json.dumps({"quality_error": "unclear Hindi"})
+                )
+
+            with (
+                patch("apps.reels.transcripts.subprocess.run", side_effect=media),
+                self.assertRaises(UnclearSpeech),
+            ):
+                index(doc, work)
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "failed")
+        self.assertFalse(doc.passages.exists())

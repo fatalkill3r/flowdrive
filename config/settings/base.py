@@ -10,7 +10,7 @@ ALLOWED_HOSTS = [x.strip() for x in os.getenv("DJANGO_ALLOWED_HOSTS", "127.0.0.1
 INSTALLED_APPS = [
     "django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes",
     "django.contrib.sessions", "django.contrib.messages", "django.contrib.staticfiles",
-    "apps.accounts", "apps.files", "apps.dashboard", "apps.activity", "apps.sharing", "apps.notifications", "apps.audit", "apps.adminpanel", "apps.file_requests", "apps.reels",
+    "apps.accounts", "apps.files", "apps.dashboard", "apps.activity", "apps.sharing", "apps.notifications", "apps.audit", "apps.adminpanel", "apps.file_requests", "apps.reels", "apps.analytics", "apps.granth",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware", "whitenoise.middleware.WhiteNoiseMiddleware", "django.contrib.sessions.middleware.SessionMiddleware",
@@ -60,4 +60,12 @@ EMAIL_HOST = os.getenv("EMAIL_HOST", "localhost")
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "25"))
 EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "false").lower() == "true"
 EMAIL_TIMEOUT = 15
+REEL_ALERT_EMAIL = os.getenv("REEL_ALERT_EMAIL", "").strip()
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "webmaster@localhost")
+
+# Set only for proxies that sanitize incoming client-IP / country headers.
+ANALYTICS_TRUSTED_PROXIES = [s.strip() for s in os.getenv("ANALYTICS_TRUSTED_PROXIES", "").split(",") if s.strip()]
+ANALYTICS_COUNTRY_HEADER = os.getenv("ANALYTICS_COUNTRY_HEADER", "")
+
+GRANTH_WORK_ROOT = Path(os.getenv("GRANTH_WORK_ROOT", "/var/lib/flowdrive/granth"))
+GRANTH_LOCAL_AI = os.getenv("GRANTH_LOCAL_AI", "true").lower() == "true"

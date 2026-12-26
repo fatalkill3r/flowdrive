@@ -1,0 +1,8 @@
+{% for e in items %}<article class="g-row g-book">
+<div class="g-grow"><a class="g-title" href="{% url 'granth:entry' e.uuid %}">{{ e.name }}</a><small>{{ e.owner.username }} · {{ e.created|date:"d M Y, H:i" }}{% if e.data.location %} · {{ e.data.location }}{% endif %}</small>
+{% if e.state != "grouped" and e.photo_member %}<span class="pill">Combined photos</span>{% endif %}
+{% if tab == 'queue' and e.batch_id and e.batch.kind == "scan" and e.batch.owner_id == user.pk and perms.granth.review_granth %}<a href="{% url 'granth:batch' e.batch.uuid %}#groups">Review scan groups →</a>{% endif %}
+{% if e.message %}<small>{{ e.message }}</small>{% endif %}</div>
+<span class="pill {{ e.state }}">{{ e.get_state_display }}</span>
+</article>{% empty %}<div class="g-empty">No entries in this queue.</div>{% endfor %}
+{% include 'granth/page.html' %}

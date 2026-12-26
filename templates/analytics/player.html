@@ -1,0 +1,4 @@
+{% load static %}{% if reel_visit %}
+<div hidden id="reel-telemetry" data-token="{{ reel_visit }}" data-url="{% url 'analytics:playback' %}">{% csrf_token %}</div>
+<script defer src="{% static 'js/reel_engagement.js' %}"></script>
+{% endif %}

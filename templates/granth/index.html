@@ -1,0 +1,35 @@
+{% extends 'granth/base.html' %}
+{% block inventory %}
+<div class="g-stats">
+  <div><span>Titles</span><strong>{{ metrics.titles }}</strong></div>
+  <div><span>Physical copies</span><strong>{{ metrics.quantity }}</strong></div>
+  <div><span>Available</span><strong>{{ metrics.available }}</strong></div>
+  <div><span>With PDF</span><strong>{{ metrics.pdf }}</strong></div>
+</div>
+<section class="g-card">
+<form method="get">
+  <div class="g-row find"><input type="search" aria-label="Search catalogue" placeholder="Title, author or ID" name="q" value="{{ f.q }}"><button class="gbtn primary">Search</button>{% if f %}<a class="gbtn" href="{% url 'granth:index' %}">Reset</a>{% endif %}</div>
+  <details {% if has_filters %}open{% endif %}><summary><i class="bi bi-sliders"></i> Filter catalogue</summary>
+  <div class="g-grid three">{% for key,label,options,selected in filters %}<label>{{ label }}<select name="{{ key }}"><option value="">All</option>{% if key == 'format' %}{% for val,text in options %}<option value="{{ val }}" {% if selected == val %}selected{% endif %}>{{ text }}</option>{% endfor %}{% else %}{% for val in options %}<option {% if selected == val %}selected{% endif %}>{{ val }}</option>{% endfor %}{% endif %}</select></label>{% endfor %}</div>
+  <button class="gbtn">Apply filters</button></details>
+</form>
+<form action="{% url 'granth:reports' %}" method="get">
+{% for k,v in f.items %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+<div class="g-row between g-divider"><h2>{{ items.paginator.count }} edition{{ items.paginator.count|pluralize }}</h2>
+{% if perms.granth.export_granth and items %}<button class="gbtn" id="export-selected"><i class="bi bi-download"></i> Export results</button>{% endif %}</div>
+{% for ed in items %}
+<article class="g-row g-book">
+  {% if perms.granth.export_granth %}<input type="checkbox" aria-label="Select {{ ed.code }}" value="{{ ed.pk }}" name="selected">{% endif %}
+  {% if ed.cover %}<img src="{% url 'granth:source' ed.cover.pk %}?thumb" loading="lazy" width="54" height="74" alt="">{% else %}<span class="g-icon"><i class="bi bi-book"></i></span>{% endif %}
+  <div class="g-grow"><a class="g-title" href="{% url 'granth:detail' ed.pk %}">{{ ed.work.title }}</a>
+  <div>{{ ed.work.author|default:'Author unknown' }}</div><small>{{ ed.code }} · {{ ed.description }}</small></div>
+  <div class="g-quantity">{% if ed.has_pdf %}<span class="pill">PDF</span>{% endif %}<strong>{{ ed.copies }}</strong> cop{{ ed.copies|pluralize:"y,ies" }}</div>
+</article>
+{% empty %}<div class="g-empty"><i class="bi bi-journal-bookmark"></i>
+{% if f %}<h2>No editions found</h2>Try a different spelling or clear the filters.
+{% else %}<h2>Start your catalogue</h2><p>Approved books and shelf counts will appear here.</p>
+{% if perms.granth.record_granth %}<a class="gbtn" href="{% url 'granth:capture' %}">Scan a cover</a>{% endif %}
+{% if perms.granth.manage_granth %}<a class="gbtn" href="{% url 'granth:upload' %}">Import Excel or CSV</a>{% endif %}{% endif %}</div>{% endfor %}
+</form>{% include 'granth/page.html' %}
+</section>
+{% endblock %}

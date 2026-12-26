@@ -1,0 +1,22 @@
+{% extends 'base/base.html' %}{% load static %}
+{% block title %}Granth Inventory · {{ PRODUCT_NAME }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'css/granth.css' %}">
+<div class="gi">
+<header class="gi-head">
+  <div><a href="{% url 'dashboard:home' %}">My workspace</a> <span aria-hidden="true">/</span> Library
+  <h1><a href="{% url 'granth:index' %}">Granth Inventory</a></h1></div>
+  {% if perms.granth.record_granth and tab != 'capture' %}<a href="{% url 'granth:capture' %}" class="gbtn primary"><i class="bi bi-plus-lg"></i> Record a book</a>{% endif %}
+</header>
+<nav class="g-nav" aria-label="Inventory">
+  <a href="{% url 'granth:index' %}" {% if tab == 'catalogue' %}aria-current="page"{% endif %}>Catalogue</a>
+  {% if perms.granth.record_granth %}<a href="{% url 'granth:queue' %}" {% if tab == 'queue' %}aria-current="page"{% endif %}>Review queue</a>{% endif %}
+  {% if perms.granth.review_granth %}<a href="{% url 'granth:bulk' %}" {% if tab == 'batch' %}aria-current="page"{% endif %}>Bulk scan</a>{% endif %}
+  {% if perms.granth.manage_granth %}<a href="{% url 'granth:upload' %}" {% if tab == 'sheets' %}aria-current="page"{% endif %}>Import sheet</a>{% endif %}
+  {% if perms.granth.export_granth %}<a href="{% url 'granth:reports' %}" {% if tab == 'reports' %}aria-current="page"{% endif %}>Reports</a>{% endif %}
+  {% if perms.granth.record_granth or perms.granth.export_granth %}<a href="{% url 'granth:jobs' %}" {% if tab == 'jobs' %}aria-current="page"{% endif %}>My jobs</a>{% endif %}
+</nav>
+{% block inventory %}{% endblock %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/granth.js' %}" defer></script>{% endblock %}

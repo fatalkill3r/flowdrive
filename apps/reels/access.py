@@ -127,6 +127,18 @@ def channel_folder(root, recording):
     return Folder.objects.create(parent=root, owner_id=root.owner_id, name=name, reel_channel_id=recording.channel_id)
 
 
+def long_destination(user, source, parent):
+    # On retries the project already points at the output directory.
+    if parent.name == "Long Videos":
+        return parent
+    folder = parent.children.active().filter(owner=parent.owner, name__iexact="Long Videos").first()
+    if not folder:
+        folder = Folder.objects.create(owner=parent.owner, parent=parent, name="Long Videos")
+    if not writable(user, source, folder):
+        raise ValidationError("The Long Videos folder is no longer writable.")
+    return folder
+
+
 def default_destination(user, source, title, youtube_id="", *, workspace=""):
     check_source(workspace, user, source)
     parent = None

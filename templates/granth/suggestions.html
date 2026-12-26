@@ -1,0 +1,31 @@
+<section class="g-groups" id="groups">
+  <div class="g-row between">
+    <div><h2>Photos of the same Granth</h2>
+      <small>{{ suggestions|length }} suggested group{{ suggestions|length|pluralize }} across {{ candidates|length }} editable drafts. Grouping keeps every photo and leaves stock unchanged.</small>
+    </div>
+    <a class="gbtn" href="{% url 'granth:photos' job.uuid %}"><i class="bi bi-images"></i> Choose photos manually</a>
+  </div>
+  <div class="g-suggestions">
+  {% for g in suggestions %}
+    <article class="g-suggest">
+      <div class="g-row between"><h3>{{ g.members.0.name }}</h3>
+        <span class="pill {% if g.strong %}ready{% else %}returned{% endif %}">{% if g.strong %}Strong match{% else %}Check details{% endif %}</span>
+      </div>
+      <small>{{ g.members.0.data.author }}</small>
+      <div class="g-pair">
+        {% for item in g.members %}<a href="{% url 'granth:source' item.photo.pk %}" target="_blank" rel="noopener">
+          <img loading="lazy" src="{% url 'granth:source' item.photo.pk %}?thumb" alt="{{ item.name }} · {{ item.kind_label }}">{{ item.kind_label }} <i class="bi bi-arrows-angle-expand"></i>
+        </a>{% endfor %}
+      </div>
+      <p>{{ g.reasons|join:" · " }}</p>
+      <div class="g-row actions">
+        <a class="gbtn primary" href="{% include 'granth/pick_url.html' with members=g.members scan=job %}">Review group <i class="bi bi-arrow-right"></i></a>
+        <form method="post" action="{% url 'granth:photos' job.uuid %}">{% csrf_token %}
+          {% for e in g.members %}<input type="hidden" name="pick" value="{{ e.choice }}">{% endfor %}
+          <button class="gbtn" name="action" value="apart">Keep separate</button>
+        </form>
+      </div>
+    </article>
+  {% endfor %}
+  </div>
+</section>

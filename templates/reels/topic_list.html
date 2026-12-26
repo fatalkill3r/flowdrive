@@ -14,7 +14,7 @@
 <details class="topic-preview"><summary>{% if t.ranges|length > 1 %}Preview joined passages{% else %}Preview passage{% endif %}</summary>
 <ul>{% for a,b in t.times %}<li>{{ a }} – {{ b }}</li>{% endfor %}</ul>
 {% if doc %}<button class="btn btn-light" type="button" data-play="{{ t.ranges }}" aria-label="Play {{ t.title }}">Play passages</button>{% endif %}
-{% if t.excerpt %}<details><summary>Read transcript excerpt</summary><p>{{ t.excerpt }}</p></details>{% endif %}</details>
+{% if t.excerpt %}<details><summary>Read transcript excerpt</summary><p translate="no">{{ t.excerpt }}</p></details>{% endif %}</details>
 </article>{% endfor %}
 <div class="topic-footer"><span role="status" id="topic-count">{{ selected }} selected</span><button name="action" value="review" class="btn btn-primary">Review selection</button></div><small role="status" id="topic-save-status"></small></form>
 {% if doc %}<dialog id="topic-listen" aria-labelledby="topic-playing-title"><h2 id="topic-playing-title">Passage preview</h2><video playsinline preload="none" data-source="{% url 'reels:spoken_play' doc.pk %}"></video><div class="topic-controls"><button type="button" class="btn btn-light" data-toggle>Pause</button><button type="button" class="btn btn-light" data-close>Close</button></div><p data-position aria-live="polite"></p><small>This preview plays the source cuts. The finished reel includes your template and transitions.</small></dialog>{% endif %}

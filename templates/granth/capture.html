@@ -1,0 +1,45 @@
+{% extends 'granth/base.html' %}
+{% block inventory %}
+<div class="g-layout">
+<section class="g-card">
+<h2>{% if bulk %}Scan multiple books{% else %}Record a book{% endif %}</h2>
+<p>{% if bulk %}Upload multiple photos per book in any order. We suggest related pages for you to review. PDFs stay separate. Scanning never adds copies.{% else %}Add photos from one book. A title page helps identify the author, and a publication page helps verify the edition.{% endif %}</p>
+<form method="post" enctype="multipart/form-data" class="g-upload">{% csrf_token %}<input type="hidden" name="token" value="{{ token }}">
+<label>Printed language<select name="language">{% for k,v in languages %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+{% if bulk %}
+<label class="g-drop">Select book photos, PDFs or one ZIP<input name="books" type="file" multiple accept="image/*,.heic,.pdf,.zip"></label>
+<small>Up to 100 files and 160 MB per batch. ZIP limit 100 MB, with each member up to 24 MB.</small>
+<div class="g-row"><button name="source" value="bulk" class="gbtn primary">Start bulk scan</button></div>
+{% else %}
+<div class="g-grid photos">
+{% for k,v in photos %}<div class="g-drop">
+<label for="photo-{{ k }}">{{ v }}{% if k != 'cover' %} <small>Optional</small>{% endif %}</label>
+<img alt="" hidden><input type="file" id="photo-{{ k }}" accept="image/*,.heic,.heif" name="{{ k }}">
+</div>{% endfor %}
+</div>
+<small>JPEG, PNG, WebP or HEIC · up to 24 MB per photo</small>
+<div class="g-row"><button class="gbtn primary" name="source" value="book"><i class="bi bi-camera"></i> Read photos</button>
+<button class="gbtn" name="source" value="manual" data-manual>Enter manually</button></div>
+{% endif %}
+<div role="status" aria-live="polite" class="upload-status"></div>
+</form>
+</section>
+{% if bulk %}<section class="g-card">
+<h2>Scan from {{ PRODUCT_NAME }}</h2><p>Select a folder including subfolders, or choose individual PDFs from your files. Originals retain their existing access permissions.</p>
+<form method="post" class="g-upload">{% csrf_token %}<input type="hidden" name="token" value="{{ token }}">
+<input type="hidden" name="source" value="drive">
+<label>Printed language<select name="language">{% for k,v in languages %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+<label>Folder<select name="folder"><option value="">Choose individual PDFs</option>{% for f in folders %}<option value="{{ f.uuid }}">{% if f.parent %}{{ f.parent.name }} / {% endif %}{{ f.name }}</option>{% endfor %}</select></label>
+<div class="g-options" id="pdf-options">{% for pdf in pdfs %}<label><input type="checkbox" name="pdf" value="{{ pdf.uuid }}">{{ pdf.display_name }}</label>{% empty %}<small>No PDFs in your files yet.</small>{% endfor %}</div>
+<small>Suggested catalogue fields are shared with reviewers and become visible to inventory members on approval.</small>
+<button class="gbtn">Scan from my files</button><div role="status" class="upload-status"></div>
+</form></section>
+{% else %}<aside class="g-card">
+<h2>How it works</h2>
+<ol class="g-steps"><li><b>Capture</b><p>Keep the page flat, fill the frame and avoid glare. Originals are saved for future reference.</p></li>
+<li><b>Check the suggestions</b><p>Compare the printed details with the scan and look for an existing edition.</p></li>
+<li><b>Record the count</b><p>Enter the shelf and quantity, then submit for approval. Approved photos are shared with inventory members.</p></li></ol>
+{% if perms.granth.review_granth %}<a href="{% url 'granth:bulk' %}">Many different books? Use bulk scan →</a>{% endif %}
+</aside>{% endif %}
+</div>
+{% endblock %}

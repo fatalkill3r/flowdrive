@@ -1,0 +1,58 @@
+<details id="transcript-panel" class="rs-card">
+  <summary id="open-transcript">Edit by transcript</summary>
+  <label class="rs-field transcript-view">Transcript view
+    <select id="transcript-layout" data-preference-url="{% url 'reels:transcript_layout' %}">
+      <option value="timed">Timed lines</option>
+      <option value="paragraphs"{% if request.user.profile.transcript_layout == 'paragraphs' %} selected{% endif %}>Full transcript in paragraphs</option>
+    </select>
+  </label>
+  <span id="transcript-preference-status" role="status"></span>
+  <p>Select where your passage starts, then where it ends. On a computer, you can also drag across the text. Underlined text is already included.</p>
+  <form id="transcript-find" role="search">
+    <div class="speech-query">
+      <label for="transcript-query">Search this recording</label>
+      <input id="transcript-query" type="search" maxlength="200" autocomplete="off" enterkeyhint="search"
+             placeholder="Hindi, Hinglish or English" aria-describedby="transcript-help">
+      <button class="btn btn-primary">Find</button>
+    </div>
+    <div class="speech-options">
+      <small id="transcript-help">Try “gyan ka daan” or “ज्ञान का दान”</small>
+      <label><input type="checkbox" id="transcript-exact"> Exact only</label>
+    </div>
+  </form>
+  <div class="speech-results" id="transcript-results" hidden>
+    <div class="speech-nav">
+      <button type="button" id="transcript-previous-hit" aria-label="Previous match">‹ Previous</button>
+      <strong id="transcript-count" role="status"></strong>
+      <button type="button" id="transcript-next-hit" aria-label="Next match">Next ›</button>
+    </div>
+    <div id="transcript-match-info" role="status" translate="no"></div>
+    <div class="speech-actions">
+      <button type="button" id="transcript-hear"><i class="bi bi-play-fill" aria-hidden="true"></i> Play in context</button>
+      <button type="button" id="transcript-select">Select passage</button>
+      <button type="button" id="transcript-related" hidden></button>
+    </div>
+  </div>
+  <p id="transcript-status" role="status"></p>
+  <div id="transcript-lines" translate="no" lang="{% if job.language != 'auto' %}{{ job.language }}{% endif %}" role="group" aria-label="Timed transcript"></div>
+  <div class="cut-actions transcript-playback">
+    <button type="button" id="transcript-playhead">Go to playback position</button>
+    <label><input type="checkbox" id="transcript-follow"> Follow playback</label>
+    <button type="button" id="transcript-retry" hidden>Retry</button>
+  </div>
+  <div class="transcript-times">
+    <span role="status" aria-atomic="true">Selection playback <strong id="transcript-selection-time">0:00</strong></span>
+    <span id="transcript-length"></span>
+    {% if job.workflow == "manual" %}<button type="button" data-switch-long hidden>Switch to long video</button>{% endif %}
+  </div>
+  <div id="transcript-pagination" class="cut-actions"><button type="button" id="transcript-before">Earlier lines</button><button type="button" id="transcript-after">Later lines</button></div>
+  <p id="transcript-mark" role="status">No text selected</p>
+  <div class="cut-actions" id="transcript-actions">
+    <button type="button" data-edit="play">Listen to selection</button>
+    <button type="button" data-edit="add" class="btn btn-primary">Add to reel</button>
+    <button type="button" data-edit="remove">Remove from reel</button>
+    <button type="button" data-edit="clear">Clear selection</button>
+    <button type="button" id="transcript-undo">Undo passage edit</button>
+  </div>
+  <details><summary>Replace existing passages</summary><button type="button" data-edit="replace">Keep only selected text</button></details>
+</details>

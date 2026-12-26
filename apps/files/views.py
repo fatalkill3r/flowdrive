@@ -11,6 +11,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 from django.views.decorators.clickjacking import xframe_options_sameorigin
+from apps.analytics.tracking import downloaded, preview_page
 from apps.activity.models import Activity
 from .forms import FolderForm, UploadForm
 from .models import File, Folder, Favorite,FileVersion
@@ -120,7 +121,9 @@ def download(request, file_uuid):
     if not can_download(request.user,item): raise Http404
     try: response = FileResponse(open_file(item), as_attachment=True, filename=item.display_name, content_type=item.mime_type)
     except (OSError, StorageError): logger.exception("Storage read failed for file %s", item.uuid); return render(request, "errors/error.html", {"code": 404, "title": "File unavailable", "message": "The stored file could not be found."}, status=404)
-    Activity.objects.create(user=request.user, action="download", object_name=item.display_name, object_uuid=item.uuid); return response
+    if request.method == "GET":
+        Activity.objects.create(user=request.user, action="download", object_name=item.display_name, object_uuid=item.uuid)
+    return downloaded(request, response, [item])
 
 @login_required
 def details(request, file_uuid):
@@ -270,7 +273,7 @@ def preview(request,file_uuid):
     if not can_preview(request.user,item):raise Http404
     log(request.user,"view",item)
     kind = preview_kind(item)
-    return render(request, "files/preview.html", {
+    return preview_page(request, "files/preview.html", {
         "item": item, "kind": kind, "stats": usage_summary(request.user),
         "has_reel_cover": kind == "video" and item.has_reel_cover,
     })
@@ -320,15 +323,17 @@ def bulk_action(request):
         except (ValueError,TypeError): continue
     if action=="download":
         temp=tempfile.TemporaryFile()
+        members = {}
         with zipfile.ZipFile(temp,"w",zipfile.ZIP_DEFLATED) as archive:
             def add(kind,item,prefix=""):
                 if kind=="file":
                     with open_file(item) as stream: archive.write(stream.name,prefix+item.display_name)
+                    if item.has_reel_cover: members[item.pk] = item
                 else:
-                    for f in item.files.active(): add("file",f,prefix+item.name+"/")
+                    for f in item.files.active().select_related("reel_clip"): add("file",f,prefix+item.name+"/")
                     for child in item.children.active(): add("folder",child,prefix+item.name+"/")
             for pair in selected:add(*pair)
-        temp.seek(0); return FileResponse(temp,as_attachment=True,filename=f"selected-files-{timezone.now():%Y-%m-%d}.zip")
+        temp.seek(0); return downloaded(request, FileResponse(temp,as_attachment=True,filename=f"selected-files-{timezone.now():%Y-%m-%d}.zip"), members.values(), archive=True)
     destination=_folder_for(request.user,request.POST.get("destination") or None) if action in ("move","copy") else None
     success=0
     with transaction.atomic():

@@ -1,0 +1,8 @@
+{% extends "base/base.html" %}{% load static %}{% block content %}
+<link rel="stylesheet" href="{% static 'css/analytics.css' %}">
+{% include "adminpanel/nav.html" %}
+<div class="insights"><header class="ins-head"><h1>Network activity</h1></header>
+<section class="ins-panel"><p>Public IP recording is {% if enabled %}on{% else %}off{% endif %}. Samples cover reel opens and downloads and expire after seven days. Access to this report is audited.</p>
+{% if perms.adminpanel.manage_system_settings %}<form method="post">{% csrf_token %}<label><input type="checkbox" name="enabled" {% if enabled %}checked{% endif %}> Record public IPs for diagnostics</label> <button class="btn btn-light">Save setting</button></form>{% endif %}</section>
+<section class="ins-panel"><div class="ins-scroll"><table><thead><tr><th>Time (IST)</th><th>Public IP</th><th>Action</th><th>Reel</th></tr></thead><tbody>{% for row in page %}<tr><td>{{ row.at|date:"j M H:i" }}</td><td>{{ row.address }}</td><td>{{ row.kind }}</td><td>{{ row.clip.title }}</td></tr>{% empty %}<tr><td colspan="4">No network samples in the past seven days.</td></tr>{% endfor %}</tbody></table></div>{% include "analytics/pager.html" %}</section></div>
+{% endblock %}

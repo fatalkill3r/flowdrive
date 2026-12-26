@@ -1,0 +1,7 @@
+{% extends 'granth/base.html' %}{% block inventory %}
+<section class="g-card narrow"><h2>Edit {{ ed.code }}</h2><p>Title, original author, alternate names, category and tags apply to all editions of {{ ed.work.code }}.</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="stamp" value="{{ stamp }}">
+{% if form.errors %}<div class="g-note">{{ form.errors }}</div>{% endif %}
+{% include 'granth/fields.html' %}
+<div class="g-row"><button class="gbtn primary">Save changes</button><a href="{% url 'granth:detail' ed.pk %}">Cancel</a></div></form></section>
+{% endblock %}

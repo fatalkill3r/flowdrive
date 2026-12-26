@@ -22,6 +22,7 @@ def validate(value, ranges):
         ("fadeIn", 0, 0, 3000),
         ("fadeOut", 0, 0, 3000),
         ("join", 0, 0, 1000),
+        ("voiceGain", 0, 0, 12),
     ):
         v = value.get(key, default)
         if v is None and key == "vertical":
@@ -29,7 +30,7 @@ def validate(value, ranges):
         if type(v) not in (int, float) or not math.isfinite(v) or not low <= v <= high:
             raise ValueError(f"Invalid reel setting: {key}.")
         result[key] = v
-    for key in ("fit", "autoCover", "speechTail", "autoLight", "autoSpeaker"):
+    for key in ("fit", "autoCover", "speechTail", "autoLight", "autoSpeaker", "autoVoice"):
         v = value.get(key, False)
         if type(v) is not bool:
             raise ValueError("Invalid framing or cover selection.")
@@ -117,8 +118,32 @@ def move_cover(ranges, updated, effects, cover):
     return min(max(0, cover), max(0, (sum(frames) - sum(joins)) / 30 - 0.04))
 
 
+def output_size(fmt, w, h, preview=False):
+    """Even square-pixel dimensions. Preserve smaller original recordings."""
+    limit = 640 if preview and fmt else 1920
+    short = limit * 9 // 16
+    if fmt == "landscape":
+        return limit, short
+    if fmt == "original":
+        factor = min(1, limit / max(w, h), short / min(w, h))
+        return tuple(max(2, 2 * round(x * factor / 2)) for x in (w, h))
+    return short, limit
+
+
+def render_sections(ranges):
+    """Bound analysis/encoder working sets without introducing editorial joins."""
+    sections = []
+    for start, end in ranges:
+        count = math.ceil((end - start) / 120000)
+        for i in range(count):
+            stop = start + (end - start) // (count - i)
+            sections.append([start, stop])
+            start = stop
+    return sections
+
+
 def geometry(w, h, width, height, center, effects, subject=None):
-    framed = height == 1360
+    framed = (width, height) == (1080, 1360)
     scale = (
         min(width / w, height / h)
         if effects.get("fit")

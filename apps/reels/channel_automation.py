@@ -21,8 +21,12 @@ from .workspaces import destination_scope
 from .batches import change
 from .design import layout
 from .models import ChannelAutomation, ChannelUpload, ReelDelivery, ReelJob
+from .pipeline import DOWNLOAD_FAILED, INCOMPLETE_RECORDING, MISSING_TRACK
 
 INTERVAL = timedelta(minutes=10)
+# A long replay can remain post-live well after the first four attempts.
+RETRY_MINUTES = (15, 30, 60, 120, 360, 720)
+DOWNLOAD_ERRORS = {DOWNLOAD_FAILED, INCOMPLETE_RECORDING, MISSING_TRACK}
 S = ReelJob.State
 
 
@@ -77,10 +81,11 @@ def queue_upload(upload):
             )
         if stamp < monitor.created:
             status = "unavailable"
-    if status == "unavailable":
+    if status in ("short", "unavailable"):
         ChannelUpload.objects.filter(pk=upload.pk, state="detected").update(
             state="skipped",
-            detail="Unavailable, private, or published before monitoring started.",
+            detail=("YouTube Short excluded from channel automation." if status == "short"
+                    else "Unavailable, private, or published before monitoring started."),
         )
         return
     with transaction.atomic():
@@ -214,7 +219,8 @@ def prepare_mail(upload):
     links = shared_reels(upload)
     upload.links = [link.pk for _, link in links]
     upload.state = "emailing"
-    upload.save(update_fields=["state", "links"])
+    upload.next_attempt = timezone.now()
+    upload.save(update_fields=["state", "links", "next_attempt"])
     for recipient in upload.options["recipients"]:
         ReelDelivery.objects.get_or_create(upload=upload, recipient=recipient)
 
@@ -233,7 +239,7 @@ def message_for(delivery, links):
         lines.extend(
             [
                 f"{clip.title} ({seconds // 60}:{seconds % 60:02d})",
-                base + path,
+                base + path + "?src=channel-email",
                 f"Link expires {timezone.localtime(link.expires_at):%d %b %Y %H:%M %Z}",
                 "",
             ]
@@ -294,9 +300,41 @@ def send_one(delivery):
             pass
 
 
+def schedule_download_retry(upload, job):
+    attempt = upload.download_retries
+    if (attempt >= len(RETRY_MINUTES) or job.work_phase != "prepare" or
+            job.detail not in DOWNLOAD_ERRORS or job.youtube_id != upload.video_id or
+            job.archived or job.media_digest or job.clips.exists() or upload.links or upload.deliveries.exists()):
+        return False
+    ChannelUpload.objects.filter(
+        pk=upload.pk, state="processing", job__state=S.FAILED, download_retries=attempt,
+    ).update(
+        state="retrying", detail=job.detail, download_retries=attempt + 1,
+        next_attempt=timezone.now() + timedelta(minutes=RETRY_MINUTES[attempt]),
+    )
+    return True
+
+
+@transaction.atomic
+def retry_download(upload):
+    # Claim this attempt before changing the job. A concurrent worker or manual
+    # retry must never create another job, publish links or reset a delivery.
+    if not ChannelUpload.objects.filter(
+        pk=upload.pk, state="retrying", next_attempt__lte=timezone.now(),
+        download_retries=upload.download_retries, monitor__enabled=True,
+    ).update(state="processing", detail=""):
+        return
+    upload.refresh_from_db()
+    job = upload.job
+    if job and job.state == S.FAILED and job.detail in DOWNLOAD_ERRORS and job.work_phase == "prepare":
+        change(upload.monitor.owner, job.uuid, "retry", S.FAILED)
+
+
 def advance(upload):
     if upload.state == "detected":
         queue_upload(upload)
+    elif upload.state == "retrying":
+        retry_download(upload)
     elif upload.state == "processing":
         job = upload.job
         if not job:
@@ -304,7 +342,7 @@ def advance(upload):
         if job.state == S.SAVED:
             state = "review" if upload.options["review"] else "publishing"
             ChannelUpload.objects.filter(pk=upload.pk, state="processing").update(
-                state=state, detail="", title=job.title
+                state=state, detail="", title=job.title, next_attempt=timezone.now()
             )
         elif job.state == S.REVIEW and job.detail.startswith("Review the ending"):
             ChannelUpload.objects.filter(pk=upload.pk, state="processing").exclude(detail=job.detail).update(detail=job.detail)
@@ -312,6 +350,8 @@ def advance(upload):
             ChannelUpload.objects.filter(pk=upload.pk).update(
                 state="skipped", detail="No suitable passages were found."
             )
+        elif job.state == S.FAILED and schedule_download_retry(upload, job):
+            return
         elif job.state in (S.FAILED, S.CANCELLED, S.OFFLINE, S.EXPIRED):
             raise ValueError(job.detail or job.get_state_display())
     elif upload.state == "publishing":
@@ -342,7 +382,7 @@ def tick():
     pending = ChannelUpload.objects.filter(
         monitor__enabled=True,
         monitor__owner__is_active=True,
-        state__in=["detected", "processing", "publishing", "emailing"],
+        state__in=["detected", "processing", "retrying", "publishing", "emailing"],
         next_attempt__lte=now,
     )
     for upload in pending.select_related("monitor__owner", "job__destination").order_by(
@@ -364,8 +404,9 @@ def tick():
 
 @transaction.atomic
 def retry_upload(upload, *, confirm=False):
-    if not ChannelUpload.objects.filter(pk=upload.pk, state="failed").update(detail=""):
+    if not ChannelUpload.objects.filter(pk=upload.pk, state__in=["failed", "retrying"]).update(detail=""):
         return
+    upload.refresh_from_db()
     if upload.deliveries.filter(state="uncertain").exists() and not confirm:
         raise ValueError(
             "Confirm that you checked the uncertain delivery before retrying."
@@ -381,9 +422,9 @@ def retry_upload(upload, *, confirm=False):
             change(upload.monitor.owner, job.uuid, "retry", S.FAILED)
         elif job.state in (S.CANCELLED, S.EXPIRED):
             raise ValueError("This batch was cancelled or expired.")
-        state = "publishing" if job.state == S.SAVED else "processing"
+        state = ("review" if upload.options["review"] else "publishing") if job.state == S.SAVED else "processing"
     else:
         state = "detected"
     ChannelUpload.objects.filter(pk=upload.pk).update(
-        state=state, next_attempt=timezone.now()
+        state=state, next_attempt=timezone.now(), download_retries=0
     )

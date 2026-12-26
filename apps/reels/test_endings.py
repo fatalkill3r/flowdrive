@@ -11,12 +11,18 @@ from apps.files.models import File, Folder
 from apps.sharing.models import ShareLink
 
 from .effects import finished_frames, new_effects
-from .endings import close_reel
+from .endings import close_reel, timed_pauses
 from .jobs import directory, review_marked_cuts
 from .models import ReelClip, ReelJob
 
 
 class EndingTests(SimpleTestCase):
+    def test_fallback_only_uses_measured_pauses_between_verified_words(self):
+        phrases = [[10, 14, "First point."], [14.6, 18, "Answer."], [18.3, 22, "Next."], [45, 49, "Later."]]
+        self.assertEqual(timed_pauses(phrases, [9, 12, 14.3, 18.2, 25]),
+                         [[9, 14.3, "First point."], [14.3, 18.2, "Answer."]])
+        self.assertFalse(timed_pauses(phrases, [9, 12, 17, 25]))
+
     def test_joins_keep_context_and_only_accept_a_complete_final_point(self):
         rows = [
             (150, 156, "First measure the depth."),

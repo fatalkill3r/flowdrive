@@ -1,0 +1,7 @@
+[Unit]
+Description=Expire old DhruvDrive reel analytics
+[Service]
+Type=oneshot
+User=flowdrive
+WorkingDirectory=/opt/flowdrive
+ExecStart=/opt/flowdrive/.venv/bin/python manage.py prune_reel_analytics

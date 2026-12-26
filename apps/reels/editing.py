@@ -4,6 +4,15 @@ import math
 from .effects import validate, timeline, tail_frames
 
 
+LONG_FORMATS = ("original", "vertical", "landscape")
+
+
+def manual_format(workflow, value):
+    if value != "" and (workflow != "manual" or value not in LONG_FORMATS):
+        raise ValueError("Choose a valid format in the manual editor.")
+    return value
+
+
 def intervals(rows, duration):
     if not isinstance(rows, list) or len(rows) > 64:
         raise ValueError("Use up to 64 passages per reel.")
@@ -45,6 +54,9 @@ def read_edit(clip, row, duration, exporting):
         if clip.job.workflow == "topic_reels":
             if not title or not (2700 <= sum(frames)-sum(overlaps) and sum(frames)-sum(overlaps)+tail_frames(clip.effects) <= 3600):
                 raise ValueError(f"Reel {clip.number} needs a title and a finished length of 90–120 seconds including transitions and the closing fade.")
+        elif clip.job.workflow == "manual" and clip.job.manual_format:
+            if not title or runtime < 1000:
+                raise ValueError(f"Video {clip.number} needs a title and at least one second of footage.")
         elif not title or not 1000 <= runtime <= 120000 or sum(frames)-sum(overlaps)+tail_frames(clip.effects) > 3600:
             raise ValueError(f"Reel {clip.number} needs a title and 1–120 seconds including the closing fade.")
     excerpt = row.get("excerpt", clip.excerpt)

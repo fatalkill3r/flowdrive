@@ -1,0 +1,80 @@
+{% extends 'granth/base.html' %}
+{% block inventory %}
+<div class="g-row between"><a href="{% if entry.batch and entry.batch.owner_id == user.pk %}{% url 'granth:batch' entry.batch.uuid %}{% else %}{% url 'granth:queue' %}{% endif %}">← Back to {{ entry.batch|yesno:"scans,queue" }}</a><span class="pill {{ entry.state }}">{{ entry.get_state_display }}</span></div>
+{% if entry.message %}<p class="g-note">{{ entry.message }}</p>{% endif %}
+{% if combined %}
+<div class="g-row g-note between"><div><b>{{ assets|length }} photos in one draft</b><small>Ungrouping restores each original draft and discards later changes to the combined draft.</small></div>
+<form action="{% url 'granth:photos' entry.batch.uuid %}" method="post">{% csrf_token %}
+<input type="hidden" name="draft" value="{{ entry.pk }}:{{ entry.revision }}">
+<button name="action" value="split" class="gbtn" data-confirm="Restore the original drafts and discard combined edits?">Ungroup photos</button></form></div>
+{% elif can_group %}
+<div class="g-note g-row between"><div class="g-grow">{% if suggested %}<b>Possible photos of the same Granth</b>
+<small>{{ suggested.reasons|join:" · " }}</small>{% else %}Have another photo of this edition in the scan?{% endif %}</div>
+{% if suggested %}<a class="gbtn primary" href="{% include 'granth/pick_url.html' with members=suggested.members scan=entry.batch %}">Review group</a>{% endif %}
+<a class="gbtn" href="{% url 'granth:photos' entry.batch.uuid %}">Choose photos manually</a></div>
+{% endif %}
+{% if loading %}
+<section class="g-card" data-refresh><h2>Reading the book</h2><p>Your files are saved. You can leave this page and come back through the review queue.</p><progress aria-label="Reading"></progress></section>
+{% elif not entry.locked %}
+<div class="{% if assets %}g-layout review{% else %}narrow{% endif %}">
+{% if assets %}<aside class="g-card proof">
+<h2>Source {{ assets|length|pluralize:"page,pages" }}</h2>
+{% for a in assets %}
+<div class="proof-page">
+{% if a.is_pdf %}<a href="{% url 'granth:source' a.pk %}">{{ a.name }}</a>{% else %}
+<a href="{% url 'granth:source' a.pk %}" target="_blank" rel="noopener"><img class="proof-photo" alt="{{ a.kind }} · view full size" src="{% url 'granth:source' a.pk %}"></a>
+{% endif %}
+<div class="g-row between"><b>{{ a.kind|capfirst }}</b>{% if not a.is_pdf %}<a href="{% url 'granth:source' a.pk %}?original=1">Original photo</a>{% endif %}</div>
+<small>{{ a.method }}{% if a.confidence != None %} · OCR confidence {{ a.confidence }}%{% endif %}</small>
+{% if a.warning %}<p class="g-note">{{ a.warning }}</p>{% endif %}
+{% if a.text %}<details><summary>Read extracted text</summary><pre>{{ a.text }}</pre></details>{% endif %}
+</div>
+{% endfor %}
+</aside>{% endif %}
+<section class="g-card">
+{% if editable %}
+<h2>{% if entry.ocr %}Check the scan{% else %}Book details{% endif %}</h2>
+{% if combined %}<p>Check the combined details before submitting. Choose a stock action only if you have counted physical copies.</p>{% elif entry.ocr %}<p>{{ entry.ocr.engine }} suggestions can contain mistakes. Check names and spelling against the original. The confidence score refers to extracted text.</p>{% endif %}
+{% if form.errors %}<div class="g-note" role="alert">Check the highlighted fields. {{ form.non_field_errors }}{% for field in form %}{% if field.errors %}{{ field.label }} {{ field.errors }}{% endif %}{% endfor %}</div>{% endif %}
+<form method="post" id="entry-form">{% csrf_token %}<input type="hidden" name="revision" value="{{ entry.revision }}">
+{% if matches %}<h3>Possible matches</h3>
+{% for score,ed,same in matches %}<article class="g-match"><div class="g-grow"><a href="{% url 'granth:detail' ed.pk %}" target="_blank" rel="noopener">{{ ed.work.title }} ↗</a>
+<small>{{ ed.work.author }} · {{ ed.description }}</small><small>{{ ed.code }}{% if same %} · Matching image{% endif %}</small></div>
+<button type="button" class="gbtn" data-match="{{ ed.code }}">Use edition</button></article>{% endfor %}{% endif %}
+<label>{{ form.match.label }} <small>Optional</small>{{ form.match }}</label>
+<small>Leave blank to create a new edition. Selecting an ID keeps the existing catalogue details.</small>
+<div id="matching" hidden><button type="button" class="gbtn" data-match="">Clear ID and enter new details</button></div>
+<fieldset id="book-fields">{% include 'granth/fields.html' %}</fieldset>
+<h3 class="g-divider">Inventory</h3>
+<datalist id="locations">{% for x in locations %}<option value="{{ x }}">{% endfor %}</datalist>
+<label>Action{{ form.mode }}</label>
+<p class="g-note" id="mode-hint"></p>
+<div class="g-grid" id="shelf-fields">
+<label class="wide">Location{{ form.location }}</label>
+<label class="wide" id="destination">Destination{{ form.to_location }}</label>
+<label>Quantity{{ form.quantity }}</label>
+<label class="condition">Damaged{{ form.damaged }}</label>
+<label class="condition">Needs binding{{ form.binding }}</label>
+<label class="condition">Reserved{{ form.reserved }}</label>
+<output class="wide" id="stock-balance"></output>
+</div>
+<label>Notes{{ form.notes }}</label>
+<div class="g-row g-divider">
+<button class="gbtn primary" name="action" value="submit">{% if perms.granth.manage_granth %}Review before saving{% else %}Submit for review{% endif %}</button>
+<button class="gbtn" name="action" value="draft">Save draft</button>
+{% if entry.state == 'failed' %}<button name="action" value="retry" formnovalidate class="gbtn">Retry scan</button>{% endif %}
+{% if not combined %}<button class="gbtn" name="action" value="skip" formnovalidate data-confirm="Skip this draft? Its files will be retained and no count will be added.">Skip entry</button>{% endif %}
+</div></form>
+{% else %}
+<h2>Review before approval</h2><p>{{ entry.owner.username }} · {{ mode }}{% if entry.data.match %} · {{ entry.data.match }}{% endif %}</p>
+{% for shelf,before,after in effects %}<div class="g-note"><b>{{ shelf }}</b><br>{{ before }} → {{ after }} physical copies</div>{% empty %}<div class="g-note">Catalogue only · No physical stock change</div>{% endfor %}
+<dl class="g-info">{% for label,v in summary %}<div><dt>{{ label }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl>
+{% if reviewer %}
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ entry.revision }}">
+<div class="g-row">{% if can_sign %}<button name="action" value="approve" class="gbtn primary">Approve and save</button><button class="gbtn" name="action" value="next">Approve and {% if entry.batch %}review next{% else %}scan next{% endif %}</button>{% else %}<p>An inventory manager must approve stock changes.</p>{% endif %}<button name="action" class="gbtn" value="revise">Edit details</button></div>
+<details><summary>Return for correction</summary><label>Reason<input name="reason" maxlength="500"></label><button class="gbtn" name="action" value="return">Return to contributor</button></details></form>
+{% endif %}
+{% endif %}
+</section>
+</div>{% endif %}
+{% endblock %}

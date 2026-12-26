@@ -12,6 +12,7 @@ from .pipeline import (
     ask,
     discovery_windows,
     hindi_reel_title,
+    llm_model,
     object_schema,
     save,
     words,
@@ -111,10 +112,12 @@ def identify(phrases, progress, query):
         )
         try:
             answer = query(
-                "Map every distinct substantive teaching, question, explanation or example in this section. "
-                "Mark its relevant inclusive first and last phrase IDs and summarize its specific point in "
-                "one short English sentence. Include short ideas that may continue elsewhere. Group adjacent "
-                "speech about the same point into a single span. Only include an intelligible, concrete claim. Omit vague mentions, filler and unclear speech; an empty list is valid.\n"
+                "Read the entire section, including the last line. Identify the distinct teachings for "
+                "90–120 second reels. Usually there are just a few per section. Combine each question, "
+                "answer, examples and conclusion into ONE span for that teaching. Keep a brief point "
+                "if it could connect to another section. Skip filler, repetition and unclear speech. "
+                "Use inclusive first and last phrase IDs and one short English sentence per idea. "
+                "An empty list is valid.\n"
                 + rows,
                 schema,
             )
@@ -122,15 +125,34 @@ def identify(phrases, progress, query):
             if len(ids) < 2:
                 raise
             answer = None
-        if answer is None or (len(answer["ideas"]) == limit and len(ids) > limit):
+        if answer is None:
             middle = len(ids) // 2
             read_section(ids[:middle])
             read_section(ids[middle:])
             return
+        covered = set()
         for item in answer["ideas"]:
             a, b = item["first"], item["last"]
             if a in ids and b in ids and a <= b and item["idea"].strip():
                 found.setdefault((a, b), item["idea"].strip())
+                covered.update(range(a, b + 1))
+        # At the response limit the model may have stopped partway through the
+        # section. Only revisit uncovered runs, keeping the original context IDs.
+        if len(answer["ideas"]) == limit and len(ids) > limit:
+            if not covered:
+                middle = len(ids) // 2
+                read_section(ids[:middle])
+                read_section(ids[middle:])
+                return
+            pending = []
+            for i in ids:
+                if i not in covered:
+                    pending.append(i)
+                elif pending:
+                    read_section(pending)
+                    pending = []
+            if pending:
+                read_section(pending)
 
     for n, ids in enumerate(windows, 1):
         progress(f"Reading transcript section {n} of {len(windows)}")
@@ -380,7 +402,7 @@ def discover_topics(phrases, lang, progress, cache=None, *, media=None, duration
             return ask(prompt, schema)
         cache.mkdir(exist_ok=True)
         key = hashlib.sha256(
-            json.dumps([prompt, schema], ensure_ascii=False).encode()
+            json.dumps([llm_model(), prompt, schema], ensure_ascii=False).encode()
         ).hexdigest()
         path = cache / (key + ".json")
         if path.is_file():

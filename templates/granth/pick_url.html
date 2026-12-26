@@ -1,0 +1,1 @@
+{% url 'granth:photos' scan.uuid %}?{% for p in members %}pick={{ p.choice }}{% if not forloop.last %}&amp;{% endif %}{% endfor %}

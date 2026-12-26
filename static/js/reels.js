@@ -1,6 +1,26 @@
 (() => {
   const setup = document.getElementById('rs-setup');
   if (setup) {
+    const counts = {automatic: '3', manual: '1'};
+    let creation = setup.elements.creation.value;
+    function creationFields() {
+      const next = setup.elements.creation.value;
+      if (next !== creation) {
+        counts[creation] = setup.elements.count.value;
+        setup.elements.count.value = counts[next];
+        creation = next;
+      }
+      const isManual = creation === 'manual';
+      const long = isManual && setup.elements.output.value === 'long';
+      for (const radio of setup.elements.output) radio.disabled = !isManual;
+      const format = setup.elements.format;
+      document.getElementById('setup-format').hidden = format.disabled = !long;
+      document.getElementById('setup-count').textContent = long ? 'Number of videos' : 'Number of reels';
+      const template = setup.elements.template;
+      template.closest('label').hidden = template.disabled = long && format.value !== 'vertical';
+      setup.elements.topic.disabled = document.getElementById('setup-topic').hidden = creation === 'manual';
+      setup.querySelectorAll('[data-creation]').forEach(el => { el.hidden = el.dataset.creation !== creation; });
+    }
     function sourceFields() {
       const mode = setup.elements.mode.value;
       const scope = mode === 'file' ? setup.elements.source.selectedOptions[0]?.dataset.scope : '';
@@ -24,6 +44,8 @@
       });
     }
     sourceFields();
+    creationFields();
+    setup.querySelectorAll('[name="creation"], [name="output"], [name="format"]').forEach(input => input.addEventListener('change', creationFields));
     setup.addEventListener('change', sourceFields);
   }
   const feed = document.querySelector('[data-batch-feed]');

@@ -1,0 +1,10 @@
+{% extends "analytics/base.html" %}{% block report %}
+<section class="ins-cards"><div><span>Successful logins</span><strong>{{ logins }}</strong><small>{{ signed_in }} distinct accounts</small></div>
+<div><span>Active accounts</span><strong>{{ active }}</strong><small>Signed in or took an action</small></div>
+<div><span>Active today</span><strong>{{ today_active }}</strong><small>{{ week_active }} active in the last 7 days</small></div>
+<div><span>Failed login attempts</span><strong>{{ failed }}</strong></div></section>
+{% include "analytics/trend.html" with heading="Logins over time" %}
+<section class="ins-panel"><h2>User activity</h2><div class="ins-scroll"><table><thead><tr><th>Account</th><th>Logins</th><th>Actions</th><th>Reels created</th><th>Last sign-in</th><th>Last action in period</th></tr></thead><tbody>
+{% for u in page %}<tr><td><a href="{% url 'analytics:user' u.pk %}?days={{ days }}">{{ u.username }}</a></td><td>{{ u.metrics.logins }}</td><td>{{ u.metrics.actions }}</td><td>{{ u.created_reels }}</td><td>{{ u.last_login|date:"j M Y H:i"|default:"—" }}</td><td>{{ u.metrics.last_action|date:"j M Y H:i"|default:"—" }}</td></tr>{% endfor %}</tbody></table></div>{% include "analytics/pager.html" %}</section>
+<p class="ins-note">Actions include file activity, manual project starts, draft saves and render requests. Public-link visitors and automated exports are excluded from account activity.</p>
+{% endblock %}

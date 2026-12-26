@@ -1,0 +1,28 @@
+[Unit]
+Description=DhruvDrive Granth OCR and spreadsheet worker
+After=network-online.target flowdrive.service flowdrive-granth-vision.service
+RequiresMountsFor=/mnt/simandhar/media/easystore/homenas/content/flowdrive
+
+[Service]
+User=flowdrive
+Group=flowdrive
+WorkingDirectory=/opt/flowdrive
+ExecStartPre=/usr/bin/findmnt -rn -t nfs4 -T /mnt/simandhar/media/easystore/homenas/content/flowdrive
+ExecStart=/opt/flowdrive/.venv/bin/python manage.py granth_worker
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=OMP_THREAD_LIMIT=2
+StateDirectory=flowdrive/granth
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/flowdrive /opt/flowdrive/logs
+MemoryMax=2G
+CPUQuota=250%
+Nice=8
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

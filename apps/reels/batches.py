@@ -72,7 +72,7 @@ def distinct_plans(plans, reserved, duration, count):
 
 
 def used_ranges(user, recording):
-    related = ReelJob.objects.filter(creator=user)
+    related = ReelJob.objects.filter(creator=user, manual_format="")
     if recording.youtube_id:
         related = related.filter(youtube_id=recording.youtube_id)
         if recording.media_digest:
@@ -185,6 +185,9 @@ def change(user, value, action, expected):
         elif action == "retry":
             rendering = job.work_phase == "export" or (not job.work_phase and job.clips.exists())
             job.state = S.APPROVED if rendering else S.QUEUED
+            if rendering:
+                from apps.analytics.events import reel_event
+                reel_event(job, "REEL_RENDER_REQUESTED", user)
         elif action == "restore":
             job.state = S.QUEUED
     job.detail = ""

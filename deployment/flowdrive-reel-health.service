@@ -1,0 +1,19 @@
+[Unit]
+Description=Check DhruvDrive Reel Studio health and alert the operator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=flowdrive
+Group=flowdrive
+WorkingDirectory=/opt/flowdrive
+Environment=HOME=/var/lib/flowdrive
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/flowdrive/.venv/bin/python manage.py check_reel_health
+TimeoutStartSec=90
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes

@@ -1,0 +1,9 @@
+<datalist id="category-list">{% for x in categories %}<option value="{{ x }}">{% endfor %}</datalist>
+<datalist id="language-list">{% for x in languages %}<option value="{{ x }}">{% endfor %}</datalist>
+<div class="g-grid">
+{% for field in main %}
+<label {% if field.name == 'title' %}class="wide"{% endif %}>{{ field.label }} {% if not combined and field.name in entry.ocr.corroborated %}<small class="verified">Found in text</small>{% endif %}{{ field }}{{ field.errors }}</label>
+{% endfor %}
+</div>
+<details><summary>Contributors, publication and other details</summary>
+<div class="g-grid">{% for field in more %}<label>{{ field.label }}{{ field }}{{ field.errors }}</label>{% endfor %}</div></details>

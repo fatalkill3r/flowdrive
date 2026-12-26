@@ -6,7 +6,7 @@ import subprocess
 import unicodedata
 import xml.etree.ElementTree as ET
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from django.conf import settings
@@ -214,8 +214,34 @@ def changes(monitor):
     return name, head, list(reversed(fresh))
 
 
+def watch_player(video):
+    html = read(YT + "/watch?" + urlencode({"v": video})).decode(errors="replace")
+    marker = re.search(r"ytInitialPlayerResponse\s*=\s*", html)
+    if marker:
+        try:
+            player, _ = json.JSONDecoder().raw_decode(html, marker.end())
+            if isinstance(player, dict):
+                return player
+        except json.JSONDecodeError:
+            pass
+    raise ChannelError("YouTube did not return the recording status. Checking again later.")
+
+
+def recording_type(player, video):
+    # YouTube publishes a /shorts/ canonical URL even when opened through /watch.
+    meta = player.get("microformat", {}).get("playerMicroformatRenderer", {})
+    url = urlsplit(meta.get("canonicalUrl") or "")
+    if url.hostname in ("www.youtube.com", "youtube.com", "m.youtube.com"):
+        path = url.path.rstrip("/")
+        if path == "/shorts/" + video:
+            return "short"
+        if path == "/live/" + video or (path == "/watch" and parse_qs(url.query).get("v") == [video]):
+            return "ready"
+    raise ChannelError("Waiting for YouTube to identify the upload as a video or Short.")
+
+
 def video_status(channel, video):
-    """Return ready, waiting or unavailable, plus the public date for catch-up."""
+    """Return ready, short, waiting or unavailable, plus the public date for catch-up."""
     if settings.YOUTUBE_DATA_API_KEY:
         rows = api("videos", part="snippet,status,liveStreamingDetails", id=video)[
             "items"
@@ -231,12 +257,9 @@ def video_status(channel, video):
             row["snippet"]["liveBroadcastContent"] in ("live", "upcoming")
             or row["status"]["uploadStatus"] == "uploaded"
         )
-        return ("waiting" if waiting else "ready"), row["snippet"]["publishedAt"]
-    html = read(YT + "/watch?" + urlencode({"v": video})).decode(errors="replace")
-    marker = re.search(r"ytInitialPlayerResponse\s*=\s*", html)
-    if not marker:
-        raise ChannelError("YouTube did not return the recording status.")
-    player, _ = json.JSONDecoder().raw_decode(html, marker.end())
+        status = "waiting" if waiting else recording_type(watch_player(video), video)
+        return status, row["snippet"]["publishedAt"]
+    player = watch_player(video)
     info = player.get("videoDetails", {})
     meta = player.get("microformat", {}).get("playerMicroformatRenderer", {})
     live = meta.get("liveBroadcastDetails", {})
@@ -257,4 +280,4 @@ def video_status(channel, video):
         return "unavailable", None
     if availability != "OK":
         raise ChannelError("YouTube has not made the recording available for playback.")
-    return "ready", meta.get("publishDate")
+    return recording_type(player, video), meta.get("publishDate")

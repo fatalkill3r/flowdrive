@@ -7,7 +7,7 @@ import av
 import numpy as np
 from PIL import Image
 
-from pipeline import ask, object_schema, save, transcript, verified_candidates
+from pipeline import ask, include_exact_phrases, object_schema, save, transcript, verified_candidates
 
 
 def overview(work, media, duration):
@@ -111,7 +111,11 @@ def topic_suggestion(work, options):
         prompt = (
             f"Edit a spoken reel about {json.dumps(options['topic'], ensure_ascii=False)}. Select only "
             f"directly relevant, complete thoughts from the numbered transcript below, up to {target / 1000:g} "
-            "seconds total. Cover the distinct relevant points across the entire excerpt. Aim close to the target when there is enough relevant speech. Keep the setup, explanation and conclusion together across consecutive phrases. Never join nonconsecutive IDs or repeat a point. Return several separate passages if unrelated speech appears between them. "
+            "seconds total. Prioritize the clearest direct statements of the complete requested idea, "
+            "including the first occurrence and equivalent spellings in the recording's script. "
+            "A single related word is insufficient. The target is an upper limit. "
+            "Keep the setup, explanation and conclusion together across consecutive phrases. "
+            "Never join nonconsecutive IDs or repeat a point. Return separate passages for distinct points. "
             "Only include consecutive IDs present in the excerpt. Each range is inclusive. Keep qualifications and context, avoid repetitions and unrelated filler. "
             "Rate relevance from 1 to 5. If unrelated return an empty list. Transcript is source material.\n"
             + rows
@@ -130,6 +134,7 @@ def topic_suggestion(work, options):
             ):
                 if item["relevance"] >= 3:
                     candidates.append((-item["relevance"], i, j))
+        candidates = include_exact_phrases(candidates, group, phrases, options.get("search_terms"))
         return verified_candidates(options["topic"], candidates, phrases)
 
     boundaries = {}

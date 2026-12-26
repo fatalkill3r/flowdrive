@@ -75,6 +75,71 @@ class ReelIntegrationTests(TestCase):
         context = self.client.get(url, {"source": self.source.uuid}).context
         self.assertEqual((context["mode"], context["selected"]), ("file", self.source))
 
+    def test_manual_creation_uses_empty_reels_and_only_renders_selected_passages(self):
+        import json
+        from .editing import editor_row
+        from .jobs import directory, prepare
+
+        setup = reverse("reels:studio")
+        result = self.client.post(setup, dict(mode="file", source=self.source.uuid, destination=self.folder.uuid,
+                                              creation="manual", count=2, topic="stale automatic topic"))
+        job = ReelJob.objects.get(workflow="manual")
+        self.assertRedirects(result, reverse("reels:detail", args=[job.uuid]))
+        self.assertEqual((job.topic, job.requested), ("", 2))
+        source = self.root / "storage" / self.source.storage_path
+        source.parent.mkdir(parents=True)
+        source.touch()
+        work = directory(job)
+        work.mkdir(parents=True)
+        (work / "meta.json").write_text(json.dumps({"duration": 90, "title": "Talk"}))
+        with patch("apps.reels.jobs.engine") as media:
+            prepare(job)
+            self.assertEqual([call.args[1] for call in media.call_args_list], ["prepare"])
+        job.refresh_from_db()
+        self.assertEqual(job.state, "review")
+        self.assertEqual(list(job.analyses.values_list("kind", flat=True)), ["overview"])
+        rows = [editor_row(c) for c in job.clips.all()]
+        self.assertEqual([(c["included"], c["ranges"]) for c in rows], [(False, []), (False, [])])
+        url = reverse("reels:edits", args=[job.uuid])
+        def save(action, revision):
+            return self.client.post(url, dict(action=action, revision=revision, clips=rows), content_type="application/json")
+        self.assertEqual(save("render", 0).status_code, 400)
+        rows[0].update(included=True, ranges=[[12000, 17000], [28000, 32500]])
+        self.assertEqual(save("draft", 0).status_code, 200)
+        ReelJob.objects.filter(pk=job.pk).update(state="preparing")
+        with patch("apps.reels.jobs.engine"):
+            prepare(job)
+        self.assertEqual([c.kept for c in job.clips.all()], [rows[0]["ranges"], []])
+        self.assertFalse(job.analyses.filter(kind="initial").exists())
+        self.assertEqual(save("render", 1).status_code, 200)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "approved")
+        self.assertEqual(job.clips.get(included=True).kept, rows[0]["ranges"])
+        self.assertFalse(job.analyses.filter(kind="cutcheck").exists())
+
+    def test_manual_youtube_and_existing_automatic_default(self):
+        import json
+        from .jobs import directory, prepare
+
+        url = reverse("reels:studio")
+        body = dict(mode="youtube", url="https://youtu.be/jNQXAC9IVRw?t=15", destination="personal")
+        self.assertEqual(self.client.post(url, {**body, "creation": "unknown"}).status_code, 400)
+        self.assertEqual(self.client.post(url, {**body, "creation": "manual", "count": 11}).status_code, 400)
+        self.assertEqual(self.client.post(url, {**body, "creation": "manual"}).status_code, 302)
+        self.assertEqual(self.client.post(url, body).status_code, 302)
+        jobs = ReelJob.objects.filter(youtube_id="jNQXAC9IVRw").order_by("pk")
+        self.assertEqual(list(jobs.values_list("workflow", "requested", "hint")), [("manual", 1, 15), ("", 3, 15)])
+        for job in jobs:
+            work = directory(job)
+            work.mkdir(parents=True)
+            (work / "meta.json").write_text(json.dumps({"duration": 180, "title": "Recording", "digest": "v1"}))
+            with patch("apps.reels.jobs.engine"):
+                prepare(job)
+            first = job.clips.get(number=1)
+            self.assertEqual(first.start, 15)
+            self.assertEqual(first.kept, [] if job.workflow == "manual" else [[15000, 135000]])
+            self.assertEqual(job.analyses.filter(kind="initial").exists(), job.workflow != "manual")
+
     def test_channel_folders_follow_identity_across_names_and_owners(self):
         first_id = "UC" + "a" * 22
         second_id = "UC" + "b" * 22

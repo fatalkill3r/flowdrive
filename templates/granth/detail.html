@@ -1,0 +1,39 @@
+{% extends 'granth/base.html' %}
+{% block inventory %}
+<div class="g-layout">
+<div>
+<section class="g-card">
+<small>{{ ed.work.code }} · {{ ed.code }}</small><h2 class="g-name">{{ ed.work.title }}</h2>
+<p>{{ ed.work.author|default:'Author unknown' }}</p>
+{% if perms.granth.record_granth %}<form method="post" class="g-row" action="{% url 'granth:count' ed.pk %}">{% csrf_token %}<input type="hidden" name="token" value="{{ token }}">
+<button class="gbtn primary">Record stock</button>{% if perms.granth.review_granth %}<a class="gbtn" href="{% url 'granth:edit' ed.pk %}">Edit details</a>{% endif %}</form>{% endif %}
+<dl class="g-info">{% for label,v in details %}<div><dt>{{ label }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl>
+{% if siblings %}<h3>Other editions</h3>{% for sib in siblings %}<p><a href="{% url 'granth:detail' sib.pk %}">{{ sib.code }} · {{ sib.description }}</a></p>{% endfor %}{% endif %}
+</section>
+<section class="g-card"><h2>Shelf counts</h2>
+<p>{{ metrics.quantity }} physical copies · {{ metrics.available }} available</p>
+{% for h in ed.holdings.all %}
+<div class="g-divider"><b>{{ h.location }}</b>
+<div>{{ h.quantity }} total · {{ h.available }} available</div>
+<small>{{ h.damaged }} damaged · {{ h.binding }} need binding · {{ h.reserved }} reserved</small>
+<small>Last counted {{ h.verified|date:"d M Y, H:i"|default:"—" }}</small>
+{% if perms.granth.record_granth %}<form method="post" action="{% url 'granth:count' ed.pk %}">{% csrf_token %}<input type="hidden" name="token" value="{{ token }}"><button class="gbtn" name="shelf" value="{{ h.pk }}">Recount shelf</button></form>{% endif %}
+</div>{% empty %}<p>No counts recorded.</p>{% endfor %}
+</section>
+</div>
+<div>
+<section class="g-card"><h2>Reference files</h2>
+<div class="g-gallery">{% for a in sources %}{% if a.visible %}
+{% if a.is_pdf %}<a href="{% url 'granth:source' a.pk %}" class="gbtn wide"><i class="bi bi-file-earmark-pdf"></i> {{ a.name }}</a>
+{% else %}<div><a href="{% url 'granth:source' a.pk %}" target="_blank" rel="noopener"><img src="{% url 'granth:source' a.pk %}?thumb" loading="lazy" alt="{{ a.kind }}"></a><a href="{% url 'granth:source' a.pk %}?original=1">{{ a.kind|capfirst }} ↓</a></div>{% endif %}
+{% else %}<small>Linked PDF · access restricted</small>{% endif %}{% empty %}<small>No files attached.</small>{% endfor %}</div>
+<div class="qr g-divider"><img alt="Edition QR code" width="136" height="136" src="{% url 'granth:qr' ed.pk %}">
+<div><b>{{ ed.work.title }}</b><br>{{ ed.code }} · {{ ed.description }}<br><button class="gbtn" data-print>Print QR label</button></div></div></section>
+<section class="g-card"><h2>Stock history</h2>
+{% for m in items %}<div class="g-divider"><b>{{ m.holding.location }} · {{ m.before.quantity }} → {{ m.after.quantity }}</b>
+<div>{{ m.entry.mode|capfirst }} · {{ m.entry.owner.username }}</div>
+<small>{{ m.created|date:"d M Y, H:i" }} · Approved by {{ m.entry.reviewer.username }}</small>
+{% if m.entry.data.notes %}<p>{{ m.entry.data.notes }}</p>{% endif %}</div>{% empty %}<small>No movements yet.</small>{% endfor %}
+{% include 'granth/page.html' %}</section>
+</div></div>
+{% endblock %}

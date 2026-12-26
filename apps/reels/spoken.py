@@ -1,6 +1,7 @@
 from collections import OrderedDict
 from pathlib import Path
 import uuid
+import unicodedata
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -13,6 +14,7 @@ from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import format_html, format_html_join
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST, require_safe
 
@@ -20,13 +22,15 @@ from apps.files.models import File
 from apps.files.services.storage import open_file
 from apps.sharing.selectors.shared_items import accessible_ids
 from apps.sharing.services.permissions import can_preview, studio_scope
+from apps.analytics.events import reel_event
 from .access import default_destination, eligible, require_access, writable
 from .design import builtin_entry
 from .editing import intervals
 from .effects import move_cover
 from .media import stream_video
 from .models import ReelJob, ReelClip, Transcript, TranscriptPassage
-from .transcripts import match_end, phrase_matches, private_media, words
+from .transcripts import private_media, words
+from .speech_search import MAX_WORDS, find_hits, last_passage
 from .workspaces import destination_scope, team_jobs, visible_jobs
 
 
@@ -64,6 +68,30 @@ def clock(ms):
     return f"{s // 60}:{s % 60:02d}"
 
 
+def highlighted(text, occurrences):
+    """Mark each matching word in the original, escaped passage."""
+    if not occurrences:
+        return text
+    marked = {i for hit in occurrences for i in range(hit.offset, hit.offset + hit.length)}
+    parts = []
+    offset = 0
+    index = 0
+    i = 0
+    while i < len(text):
+        if unicodedata.category(text[i])[0] not in "LNM":
+            i += 1
+            continue
+        start = i
+        while i < len(text) and unicodedata.category(text[i])[0] in "LNM":
+            i += 1
+        if index in marked:
+            parts.append((text[offset:start], format_html("<mark>{}</mark>", text[start:i])))
+            offset = i
+        index += 1
+    parts.append((text[offset:], ""))
+    return format_html_join("", "{}{}", parts)
+
+
 @login_required
 @never_cache
 @require_safe
@@ -91,16 +119,23 @@ def search(request):
     rows = TranscriptPassage.objects.filter(transcript__in=docs.filter(status="ready")).prefetch_related(
         Prefetch("transcript", queryset=docs)
     )
-    if tokens and len(tokens) <= 24:
-        rows = phrase_matches(rows, tokens)
-    elif query or not (file or selected):
-        rows = rows.none()
-    page = Paginator(
-        rows.order_by("transcript_id", "position"), 30
-    ).get_page(request.GET.get("page"))
+    exact = request.GET.get("exact") == "1"
+    matches = {}
+    if query:
+        for hit in find_hits(rows, tokens, exact=exact):
+            matches.setdefault(hit.pk, []).append(hit)
+        # One selectable passage per caption, even if a word occurs repeatedly.
+        page = Paginator(list(matches), 30).get_page(request.GET.get("page"))
+        by_pk = rows.in_bulk(page.object_list)
+        passages = [by_pk[pk] for pk in page if pk in by_pk]
+    else:
+        browse = rows.order_by("transcript_id", "position") if file or selected else rows.none()
+        page = Paginator(browse, 30).get_page(request.GET.get("page"))
+        passages = page
     groups = OrderedDict()
-    for first in page:
-        last = match_end(first, tokens)
+    for first in passages:
+        occurrences = matches.get(first.pk, [])
+        last = last_passage(first, max(occurrences, key=lambda h: h.offset + h.length)) if occurrences else first
         if last is None:
             continue
         doc = first.transcript
@@ -140,7 +175,8 @@ def search(request):
                 label=clock(first.start),
                 end=clock(last.end),
                 time=first.start / 1000,
-                text=text,
+                text=highlighted(text, occurrences),
+                kind=occurrences[0].kind if occurrences else "",
                 key=signing.dumps([doc.pk, first.pk, last.pk], salt="reel-passage"),
             )
         )
@@ -163,7 +199,9 @@ def search(request):
             file=file,
             recording=selected,
             docs=docs[:50] if not query else [],
-            too_long=len(tokens) > 24,
+            too_long=len(tokens) > MAX_WORDS,
+            exact=exact,
+            match_count=sum(map(len, matches.values())),
         ),
     )
 
@@ -275,6 +313,7 @@ def create_clip(request, doc_id):
                 clip.start, clip.end = ranges[0][0] / 1000, ranges[-1][1] / 1000
             clip.ranges = ranges
             clip.save()
+            reel_event(job, "REEL_DRAFT_SAVED", request.user)
         return redirect("reels:detail", job.uuid)
     except ValidationError as exc:
         messages.error(request, " ".join(exc.messages))

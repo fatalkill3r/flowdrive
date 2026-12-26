@@ -11,5 +11,5 @@
 {% if channel %}<div><h2>{{ channel.name }}</h2><p>{% if channel.latest %}Latest upload · {{ channel.latest }}{% else %}No public uploads yet{% endif %}</p><a href="{% url 'reels:channel_new' %}">Choose another channel</a></div>{% endif %}
 {% for field in form %}<div>{% if field.name == 'downloads' %}<label>{{ field }} {{ field.label }}</label>{% else %}<div class="rs-field"><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}</div>{% endif %}
 {% if field.help_text %}<small id="{{ field.id_for_label }}_helptext">{{ field.help_text }}</small>{% endif %}{{ field.errors }}</div>{% endfor %}
-<p>{% if monitor %}Changes apply to future uploads.{% else %}Monitoring starts now. Only new public uploads will be processed.{% endif %}</p>
+<p>{% if monitor %}Changes apply to future uploads.{% else %}Monitoring starts with new public uploads.{% endif %} Automation skips YouTube Shorts.</p>
 <div><button class="btn btn-primary" name="action" value="save">{% if monitor %}Save settings{% else %}Enable automation{% endif %}</button></div></form>{% endif %}</div>{% endblock %}

@@ -18,9 +18,11 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.files.models import File
+from apps.accounts.models import Profile
 from apps.files.services.storage import open_file, usage_summary
 from apps.sharing.services.permissions import can_preview, shared_root, studio_scope
 
+from apps.analytics.events import reel_event
 from .access import (
     LANGUAGES,
     PRESETS,
@@ -32,7 +34,7 @@ from .access import (
 )
 from .workspaces import LABELS, destination_scope, visible_jobs, workspace_root
 from . import batches, topics
-from .editing import editor_row, intervals, read_edit
+from .editing import editor_row, intervals, manual_format, read_edit
 from .effects import PICTURE_VERSION, merged_ranges, validate as validate_effects, finished_frames
 from .jobs import directory, render_options
 from .media import stream_video
@@ -68,6 +70,7 @@ def studio(request):
     if request.method == "GET" and data.get("source") and not selected:
         raise Http404
     mode = data.get("mode", "file" if selected else "youtube")
+    creation = data.get("creation", "automatic")
     error = ""
     if request.method == "POST":
         try:
@@ -77,7 +80,17 @@ def studio(request):
                 selected = None
             elif mode != "file" or not eligible(request.user, selected):
                 raise ValidationError("Choose a video you own or can edit.")
-            count = int(data.get("count", "3"))
+            if creation not in ("automatic", "manual"):
+                raise ValidationError("Choose how to create your reels.")
+            output = data.get("output", "short")
+            video_format = data.get("format", "original") if output == "long" else ""
+            try:
+                if output not in ("long", "short") or (output == "long" and not video_format):
+                    raise ValueError
+                manual_format(creation, video_format)
+            except ValueError:
+                raise ValidationError("Choose a valid manual video format.")
+            count = int(data.get("count", 1 if creation == "manual" else 3))
             language = data.get("language", "auto")
             chosen = selected_look(catalog, data.get("template", data.get("preset", "plain")))
             preset = "weekly" if layout(chosen["design"]) == "framed" else "plain"
@@ -103,8 +116,10 @@ def studio(request):
                 destination=destination,
                 auto_folder=destination is None,
                 workspace=scope,
+                workflow="manual" if creation == "manual" else "",
+                manual_format=video_format,
                 requested=count,
-                topic=data.get("topic", "").strip()[:500],
+                topic="" if creation == "manual" else data.get("topic", "").strip()[:500],
                 language=language,
                 preset=preset,
                 template_snapshot=chosen,
@@ -148,6 +163,8 @@ def studio(request):
             folders=destinations,
             selected=selected,
             mode=mode,
+            manual=creation == "manual",
+            reel_count=data.get("count", 1 if creation == "manual" else 3),
             jobs=page, archived=archived, tab=tab,
             languages=LANGUAGES,
             catalog=catalog,
@@ -227,7 +244,7 @@ def detail(request, value):
 @require_POST
 def approve(request, value):
     job = get_object_or_404(visible_jobs(request.user), uuid=value)
-    if job.workflow in ("topic_scan","topic_reels"):
+    if job.workflow in ("topic_scan","topic_reels","manual"):
         return redirect("reels:detail", value)
     try:
         with transaction.atomic():
@@ -266,6 +283,7 @@ def approve(request, value):
                     included += 1
                 c.save()
             job.analyses.create(kind="cutcheck",revision=0,status="pending")
+            reel_event(job, "REEL_RENDER_REQUESTED", request.user)
             if not included:
                 raise ValidationError("Select at least one reel to export.")
     except ValidationError as exc:
@@ -324,20 +342,59 @@ def picture_analysis(request, value):
             height, zoom = body.get("height",1920), body.get("zoom",100)
             if height not in (1360,1920) or type(zoom) not in (int,float) or not 10 <= zoom <= 400:
                 raise ValueError
-            if not ranges or sum(b-a for a,b in ranges) > 120000:
+            fmt = manual_format(job.workflow, body.get("manualFormat", job.manual_format))
+            if not ranges or (not fmt and sum(b-a for a,b in ranges) > 120000):
                 raise ValueError
         except (TypeError, KeyError, ValueError):
-            return JsonResponse({"error":"Select up to two minutes to preview picture adjustments."}, status=400)
+            return JsonResponse({"error": "Check the framing and select passages within the recording. Short reels allow up to two minutes."}, status=400)
         params = {"ranges":ranges, "version":PICTURE_VERSION, "height":height, "zoom":zoom}
+        if fmt:
+            params["video_format"] = fmt
+        session = body.get("pictureSession")
+        if job.workflow == "manual" and isinstance(session, str) and 1 <= len(session) <= 48:
+            params["session"] = session
         with transaction.atomic():
             if not ReelJob.objects.filter(pk=job.pk, state=S.REVIEW).update(revision=F("revision")):
                 raise Http404
             task = job.analyses.filter(kind="picture", parameters=params).exclude(status__in=("cancelled","failed")).first()
+            if "session" in params:
+                # A long recording can otherwise leave many obsolete analyses ahead
+                # of the user's finished preview. Keep other collaborators independent.
+                job.analyses.filter(kind="picture", status__in=("queued", "running"),
+                                    parameters__session=session).exclude(parameters=params).update(status="cancelled")
             if not task:
                 task = job.analyses.create(kind="picture", parameters=params, revision=job.revision)
     else:
         return HttpResponse(status=405)
     return JsonResponse({"id":task.pk, "state":task.status, "shots":task.result.get("shots", [])})
+
+
+@login_required
+@require_POST
+def transcript_layout(request):
+    layout = request.POST.get("layout")
+    if layout not in Profile.TranscriptLayout.values:
+        return JsonResponse({"error": "Choose a transcript view."}, status=400)
+    profile = request.user.profile
+    profile.transcript_layout = layout
+    profile.save(update_fields=["transcript_layout"])
+    return JsonResponse({"layout": layout})
+
+
+@login_required
+@never_cache
+def transcript_page(request, value):
+    from .transcript_editor import page
+
+    if request.method != "GET":
+        return HttpResponse(status=405)
+    job = reviewed_job(request.user, value)
+    if job.state != S.REVIEW:
+        raise Http404
+    try:
+        return JsonResponse(page(job, request.GET), json_dumps_params={"ensure_ascii": False})
+    except (ValueError, OverflowError):
+        return JsonResponse({"error": "Choose a valid transcript position."}, status=400)
 
 
 @login_required
@@ -386,6 +443,7 @@ def apply_editor_row(job, clip, row, catalog, exporting):
         clip.sound_override = (
             None if row["soundOverride"] is None else valid_sound(row["soundOverride"])
         )
+    clip.job = job
     read_edit(clip, row, round(job.duration * 1000), exporting)
 
 
@@ -397,6 +455,7 @@ def save_edits(request, value):
         body = json.loads(request.body)
         revision = body["revision"]
         exporting = body["action"] == "render"
+        job.manual_format = manual_format(job.workflow, body.get("manualFormat", job.manual_format))
         if type(revision) is not int or body["action"] not in ("draft", "render"):
             raise ValueError("Reload the editor and try again.")
         with transaction.atomic():
@@ -404,6 +463,7 @@ def save_edits(request, value):
             changed = ReelJob.objects.filter(pk=job.pk, revision=revision, state=S.REVIEW).update(
                 updated=now,
                 draft_at=now,
+                manual_format=job.manual_format,
                 last_editor=request.user,
                 revision=revision + 1,
                 state=S.APPROVED if exporting else S.REVIEW,
@@ -427,10 +487,11 @@ def save_edits(request, value):
                 job.analyses.filter(status="queued").update(status="cancelled")
                 confirmed = body.get("reviewedEnding") is True and (job.detail.startswith("Review the ending")
                     or job.analyses.filter(kind="cutcheck",status="review").exists())
-                if not confirmed:
+                if not confirmed and job.workflow != "manual":
                     job.analyses.create(kind="cutcheck", revision=revision+1,status="pending")
             if exporting and not any(c.included for c in clips):
                 raise ValueError("Choose at least one reel to render.")
+            reel_event(job, "REEL_RENDER_REQUESTED" if exporting else "REEL_DRAFT_SAVED", request.user)
         return JsonResponse({"revision": revision + 1})
     except ValidationError as exc:
         return JsonResponse({"error": " ".join(exc.messages)}, status=400)
@@ -471,6 +532,8 @@ def topic_cut(request, value):
             params = dict(
                 topic=topic,
                 lookup=" ".join(topic.casefold().split()),
+                search_version=topics.SEARCH_VERSION,
+                model=topics.llm_model(),
                 scope=[a, b],
                 target=target,
                 number=number,
@@ -508,7 +571,7 @@ def topic_cut(request, value):
                 doc = topics.ready_document(job)
                 picks = (
                     topics.preview_matches(
-                        doc, topics.anchors(doc, [a, b], [topic]), target, [topic], [a, b]
+                        doc, *topics.anchors(doc, [a, b], [topic]), target, [a, b]
                     )
                     if doc
                     else []
@@ -676,7 +739,7 @@ def batch_status(request):
                 pass
         rows.append(dict(
             id=str(job.uuid), title=job.title, state=job.state, archived=job.archived, revision=job.revision,
-            label="Saved draft" if job.state == S.REVIEW and job.draft_at else job.get_state_display(),
+            label=job.status_label,
             detail=progress, actions=batches.actions(job, request.user),
         ))
     return JsonResponse({"batches": rows})
@@ -738,15 +801,16 @@ def finished_preview(request,value):
         try:
             body = json.loads(request.body)
             number,revision = int(body["number"]),int(body["revision"])
-            if revision != job.revision: return JsonResponse({"error":"Save this draft before previewing."},status=409)
+            if revision != job.revision: return JsonResponse({"error":"This draft changed. Reopen it before previewing."},status=409)
             clip = get_object_or_404(job.clips,number=number)
-            params = {"number": number, "picture_version": PICTURE_VERSION}
+            job.manual_format = manual_format(job.workflow, body.get("manualFormat", job.manual_format))
+            params = {"number": number, "picture_version": PICTURE_VERSION, "video_format": job.manual_format}
             if "proposal" in body:
                 # Validate the unsaved editor settings on this in-memory clip only.
                 apply_editor_row(job, clip, body["proposal"], looks(request.user), False)
                 params["proposal"] = render_options(job, [clip])["clips"][0]
             duration = clip.finished_runtime if job.workflow == "topic_reels" else clip.runtime
-            if not 1 <= duration <= 120:
+            if duration < 1 or (not job.manual_format and duration > 120):
                 raise ValueError
             with transaction.atomic():
                 if not ReelJob.objects.filter(pk=job.pk, revision=revision, state=S.REVIEW).update(revision=revision):
@@ -758,10 +822,17 @@ def finished_preview(request,value):
         except ValidationError as exc:
             return JsonResponse({"error": " ".join(exc.messages)},status=400)
         except (TypeError,ValueError,KeyError,OverflowError):
-            return JsonResponse({"error":"Choose 1–120 seconds of footage to preview the finished reel."},status=400)
+            return JsonResponse({"error": "Check your video settings and select at least one second. Short reels allow up to 120 seconds."}, status=400)
     if request.method != "GET" or not request.GET.get("id","").isdigit(): raise Http404
     task = get_object_or_404(job.analyses,pk=request.GET["id"],revision=job.revision,kind="preview")
-    if request.GET.get("status"): return JsonResponse({"state":task.status})
+    if request.GET.get("status"):
+        message = task.result.get("message", "")
+        if task.parameters.get("video_format") and task.status == "running":
+            try:
+                message = json.loads((directory(job) / f"preview-{task.pk}.progress.json").read_text())
+            except (ValueError, OSError):
+                pass
+        return JsonResponse({"state": task.status, "voiceGain": task.result.get("voiceGain", 0), "message": message})
     if task.status!="done": raise Http404
     try: return stream_video(request,(directory(job)/f"preview-{task.pk}.mp4").open("rb"))
     except FileNotFoundError: raise Http404
@@ -789,6 +860,9 @@ def share_batch(request, value):
             require_access(job, destination=not job.auto_folder, actor=request.user)
             scope = destination_scope("shared", request.user, job.source)
             folder = default_destination(request.user, job.source, job.title, job.youtube_id, workspace=scope)
+            if job.manual_format and job.state == S.SAVED:
+                from .access import long_destination
+                folder = long_destination(request.user, job.source, folder)
             for clip in job.clips.select_related("output"):
                 if clip.output_id:
                     if clip.output.owner_id != request.user.pk or clip.output.is_deleted:

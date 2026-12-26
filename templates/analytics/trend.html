@@ -1,0 +1,2 @@
+<section class="ins-panel"><h2>{{ heading }}</h2><div class="ins-trend" aria-label="{{ heading }}">{% for row in trend %}
+<div title="{{ row.from|date:'j M' }} – {{ row.to|date:'j M' }} · {{ row.count }}"><span>{{ row.count }}</span><div class="ins-track"><i style="height:{{ row.height }}%"></i></div><small>{{ row.from|date:"j M" }}</small></div>{% endfor %}</div></section>

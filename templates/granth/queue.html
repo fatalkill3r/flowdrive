@@ -1,0 +1,13 @@
+{% extends 'granth/base.html' %}
+{% block inventory %}
+<section class="g-card"><h2>Review queue</h2><p>Ready entries need a check. Pending entries await approval.</p>
+{% if perms.granth.export_granth %}<div class="g-row">
+<a class="gbtn" href="{% url 'granth:reports' %}?report=my_scans">Export my scanned Granths</a>
+{% if perms.granth.review_granth %}<a class="gbtn" href="{% url 'granth:reports' %}?report=all_scans">Export all scanned Granths</a>{% endif %}
+</div>{% endif %}
+<form method="get" class="g-row">
+<label class="g-grow">Status<select name="state"><option value="open">All open entries</option><option value="all" {% if state == 'all' %}selected{% endif %}>All entries</option>{% for k,v in states %}<option value="{{ k }}" {% if state == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+{% if perms.granth.review_granth %}<label class="tick"><input type="checkbox" name="mine" {% if request.GET.mine %}checked{% endif %}> Only mine</label>{% endif %}
+<button class="gbtn">Filter</button></form>
+{% include 'granth/entries.html' %}</section>
+{% endblock %}

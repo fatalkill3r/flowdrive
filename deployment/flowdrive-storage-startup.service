@@ -7,7 +7,7 @@ After=network-online.target
 # Keep the retry outside the mount dependency. A failed mount prevents
 # systemd from starting the dependent services, including their restart logic.
 Type=exec
-ExecStart=/usr/bin/systemctl start flowdrive.service flowdrive-reels.service flowdrive-transcripts.service
+ExecStart=/usr/bin/systemctl start flowdrive.service flowdrive-reels.service flowdrive-transcripts.service flowdrive-granth.service
 Restart=on-failure
 RestartSec=45s
 RemainAfterExit=yes

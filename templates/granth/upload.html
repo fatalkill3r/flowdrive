@@ -1,0 +1,17 @@
+{% extends 'granth/base.html' %}
+{% block inventory %}
+<div class="g-layout">
+<section class="g-card"><h2>Import a spreadsheet</h2>
+<p>Download a blank template, fill it in, then preview the changes.</p>
+<div class="g-row"><a class="gbtn" href="{% url 'granth:template' 'xlsx' %}">Excel template ↓</a><a class="gbtn" href="{% url 'granth:template' 'csv' %}">CSV template ↓</a></div>
+<form method="post" enctype="multipart/form-data" class="g-upload">{% csrf_token %}<input type="hidden" name="token" value="{{ token }}">
+<label class="g-drop">Filled template<input type="file" name="sheet" accept=".csv,.xlsx" required></label>
+<small>UTF-8 CSV or Excel .xlsx · First worksheet · Up to 2,000 rows and 8 MB</small>
+<button class="gbtn primary">Preview import</button><div class="upload-status" role="status"></div>
+</form></section>
+<aside class="g-card"><h2>Count each shelf once</h2>
+<ol class="g-steps"><li><b>Identify the edition</b><p>Use an existing Edition ID, or enter the title, author and publication details for new records.</p></li>
+<li><b>Enter the whole count</b><p>One row per edition and location. Quantity replaces the shelf total. Include damaged, binding and reserved copies in that number.</p></li>
+<li><b>Leave quantity and location blank for catalogue only</b><p>No physical stock changes until you confirm a valid preview.</p></li></ol>
+</aside></div>
+{% endblock %}

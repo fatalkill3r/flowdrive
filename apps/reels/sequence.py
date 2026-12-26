@@ -9,13 +9,15 @@ from pathlib import Path
 from effects import timeline
 
 
-def encode(source, ranges, exposure, target, picture_filter, effects=None):
+def encode(source, ranges, exposure, target, picture_filter, effects=None, report=None):
     # Encoding one input interval at a time keeps decoder memory bounded on long source videos.
     # The lossless audio chunks are joined before the single AAC encode to avoid encoder delay at cuts.
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         work = Path(tmp)
         total_ms = frames_done = 0
         for i, (begin, end) in enumerate(ranges):
+            if report:
+                report(f"Encoding video · section {i+1} of {len(ranges)}")
             total_ms += end - begin
             stop_frame = (total_ms * 30 + 500) // 1000
             frames = stop_frame - frames_done
@@ -83,6 +85,8 @@ def encode(source, ranges, exposure, target, picture_filter, effects=None):
                 check=True,
                 timeout=1800,
             )
+        if report:
+            report("Joining picture and sound")
         counts, joins = timeline(ranges, effects or {})
         if any(joins):
             dissolve(work, target, counts, joins)

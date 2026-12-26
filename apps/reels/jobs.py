@@ -6,6 +6,7 @@ import signal
 import time
 import subprocess
 import tempfile
+from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.analytics.events import reel_event
 from apps.activity.models import Activity
 from apps.files.models import File
 from apps.files.services.metadata import unique_name
@@ -25,13 +27,15 @@ from apps.files.services.storage import (
     open_file,
     physical_delete,
     save_file,
+    stage_video,
 )
 from apps.notifications.services.notifications import notify_user
 
-from .access import PRESETS, default_destination, folder_name, remember_channel, require_access
+from .access import PRESETS, default_destination, long_destination, folder_name, remember_channel, require_access
 from .batches import distinct_plans, used_ranges
 from .design import SILENT_BED, builtin_entry
-from .models import ReelAnalysis, ReelClip, ReelJob, ReelTopic, YouTubeRecording
+from .models import ChannelUpload, ReelAnalysis, ReelClip, ReelJob, ReelTopic, YouTubeRecording
+from .pipeline import DOWNLOAD_FAILED, SPEECH_PENDING
 
 log = logging.getLogger("filebox")
 S = ReelJob.State
@@ -50,7 +54,15 @@ def engine(job, action, options, *, work=None, progress=None):
     expected = {"prepare": S.PREPARING, "export": S.RENDERING, "more": S.PREPARING}.get(action, S.REVIEW)
     work = work or directory(job)
     work.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if action in ("initial","more","topic") and "indexed_phrases" not in options:
+    if action == "more" and options.get("monitored"):
+        from .transcripts import prepare_selection
+        try:
+            prepare_selection(job, work)
+        except Exception:
+            # The recording has already been verified. Discovery will retry
+            # indexing independently even when its cache is temporarily down.
+            log.exception("Deferring search index for channel batch %s", job.uuid)
+    elif action in ("initial","more","topic") and "indexed_phrases" not in options:
         from .transcripts import reuse
         reuse(job,work)
     (work / "options.json").write_text(json.dumps(options, ensure_ascii=False))
@@ -78,7 +90,10 @@ def engine(job, action, options, *, work=None, progress=None):
                         if progress: progress()
                         if time.monotonic() >= timeout_at:
                             raise ValueError("Media processing timed out. Retry the batch.")
-                        if not ReelJob.objects.filter(pk=job.pk, state=expected, archived=False).exists():
+                        active = ReelJob.objects.filter(pk=job.pk, state=expected, archived=False)
+                        if action == "preview":
+                            active = active.filter(revision=job.revision)
+                        if not active.exists():
                             raise AnalysisEnded
             finally:
                 if proc.poll() is None:
@@ -96,7 +111,7 @@ def engine(job, action, options, *, work=None, progress=None):
                 reason = line.split(": ", 1)[1][:320]
                 break
             if "DownloadError" in line or line.startswith("ERROR: [youtube]"):
-                reason = "YouTube could not provide this recording. Check that it is available and retry."
+                reason = DOWNLOAD_FAILED
                 break
         raise ValueError(reason)
 
@@ -139,12 +154,9 @@ def prepare(job):
     if job.source_id:
         with open_file(job.source) as source:
             options["source"] = source.name
-    if job.workflow == "topic_scan":
-        from .access import JAIN_LECTURES
-        options.update(topic_scan=True, hindi_channel=JAIN_LECTURES if job.language == "auto" else "")
     if job.followup_of:
         reuse_preview(job)
-    if job.youtube_id and job.media_digest:
+    if job.youtube_id and job.media_digest and not (directory(job) / "sources/video.mp4").is_file():
         options["known_channel"] = YouTubeRecording.objects.filter(pk=job.youtube_id).values("channel_id", "channel_name").first()
         from .transcripts import document, private_media
         cached = private_media(document(job=job,language=job.language))
@@ -170,12 +182,38 @@ def prepare(job):
                 legacy_edits[c.pk] = close_topic(phrases,{"title":c.title,"ranges":c.kept},
                                                   work/"sources/video.mp4",meta["duration"],job.language,work/"closing-audio")
     plans = None
+    manual = job.workflow == "manual"
     monitored = hasattr(job, "channel_upload")
-    if (job.followup_of or monitored) and not job.clips.exists():
+    if not manual and (job.followup_of or monitored) and not job.clips.exists():
         job.media_digest = meta.get("digest", "")
+        if job.youtube_id and job.media_digest:
+            # The independent transcript worker removes private versions without an
+            # owning batch. Persist ownership before starting a long speech index.
+            active = ReelJob.objects.filter(pk=job.pk, state=S.PREPARING, archived=False)
+            if not active.update(media_digest=job.media_digest):
+                raise AnalysisEnded
         options.update(followup=True, monitored=monitored, excluded_ranges=[] if monitored else used_ranges(job.creator, job))
         engine(job, "more", options)
-        plans = json.loads((work / "analysis-result.json").read_text())["clips"]
+        result = json.loads((work / "analysis-result.json").read_text())
+        if monitored:
+            from .transcripts import retain_selection
+            try:
+                retain_selection(job, work)
+            except Exception:
+                log.exception("Could not retain speech for background repair of %s", job.uuid)
+        if monitored and result.get("speech_pending"):
+            with transaction.atomic():
+                if not ReelJob.objects.filter(pk=job.pk, state=S.PREPARING, archived=False).update(
+                    state=S.QUEUED, detail=SPEECH_PENDING, updated=timezone.now()
+                ):
+                    raise AnalysisEnded
+                ChannelUpload.objects.filter(job=job, state="processing").update(
+                    detail=SPEECH_PENDING, next_attempt=timezone.now() + timedelta(minutes=15)
+                )
+            return
+        if monitored:
+            ChannelUpload.objects.filter(job=job, state="processing", detail=SPEECH_PENDING).update(detail="")
+        plans = result["clips"]
     with transaction.atomic():
         if not ReelJob.objects.filter(pk=job.pk, state__in=(S.PREPARING, S.QUEUED)).update(detail=""):
             raise AnalysisEnded
@@ -199,15 +237,17 @@ def prepare(job):
                 )
         elif not restoring:
             for n in range(job.requested):
-                start = (
-                    min(job.hint, max(0, job.duration - 1)) if n == 0 else job.duration * n / job.requested
-                )
+                start = min(job.hint, max(0, job.duration - 1))
+                if n and not manual:
+                    start = job.duration * n / job.requested
                 ReelClip.objects.create(
                     job=job,
                     number=n + 1,
                     title=job.title[:94] + (f" · {n + 1}" if job.requested > 1 else ""),
                     start=start,
-                    end=min(job.duration, start + 120),
+                    end=min(job.duration, start + (10 if manual else 120)),
+                    ranges=[] if manual else None,
+                    included=not manual,
                 )
         job.state, job.detail = S.REVIEW, ""
         if job.workflow == "topic_reels" and restoring and not job.draft_at:
@@ -231,7 +271,7 @@ def prepare(job):
         job.save()
         if job.state == S.REVIEW:
             job.analyses.create(kind="overview", revision=job.revision)
-        if not restoring and plans is None:
+        if not restoring and plans is None and not manual:
             job.analyses.create(kind="initial", revision=job.revision)
         notify(job, job.get_state_display(), job.title)
     if job.state == S.EMPTY:
@@ -245,8 +285,11 @@ def prepare_topic_list(job, work, meta):
 
     active = ReelJob.objects.filter(pk=job.pk, state=S.PREPARING, archived=False)
     job.title, job.media_digest = meta["title"][:255], meta["digest"]
-    if job.language == "auto" and meta.get("channel_id") == JAIN_LECTURES:
-        job.language = "hi"
+    if job.language == "auto":
+        if meta.get("audio_language") in ("hi", "en"):
+            job.language = meta["audio_language"]
+        elif not meta.get("audio_language") and meta.get("channel_id") == JAIN_LECTURES:
+            job.language = "hi"
     if not active.update(title=job.title, duration=meta["duration"], language=job.language, media_digest=job.media_digest):
         raise AnalysisEnded
 
@@ -283,8 +326,19 @@ def import_clip(job, clip, path):
     token = str(clip.output_key)
     orphan = SimpleNamespace(storage_path=token[:2] + "/" + token)
     wrote = False
+
+    def check_active():
+        if not ReelJob.objects.filter(pk=job.pk, state=S.RENDERING, archived=False).exists():
+            raise AnalysisEnded
+
+    staged = nullcontext()
+    if job.manual_format and not clip.saved_at:
+        require_access(job)
+        from .pipeline import save
+        save(directory(job) / "progress.json", "Saving " + clip.title)
+        staged = stage_video(path, token, check_active)
     try:
-        with transaction.atomic():
+        with staged as upload, transaction.atomic():
             # Acquire SQLite's write lock before checking access, quota and the import ledger.
             if not ReelJob.objects.filter(pk=job.pk, archived=False).exclude(
                 state__in=(S.CANCELLING, S.CANCELLED, S.DELETING)
@@ -304,7 +358,7 @@ def import_clip(job, clip, path):
                 File, owner, "folder", job.destination, folder_name(display) + ".mp4", "display_name"
             )
             with path.open("rb") as stream:
-                stored, relative, checksum = save_file(DjangoFile(stream), owner, storage_token=token)
+                stored, relative, checksum = save_file(DjangoFile(stream), owner, storage_token=token, staged=upload)
                 wrote = True
             clip.output = File.objects.create(
                 owner=owner,
@@ -343,6 +397,7 @@ def render_options(job,clips):
             start=c.start,
             end=c.end,
             ranges=c.kept,
+            video_format=job.manual_format,
             effects=c.effects,
             exposure=c.exposure,
             center=c.center,
@@ -350,7 +405,7 @@ def render_options(job,clips):
             number=c.number,
             music=(c.number - 1) % 5,
             template=c.template_snapshot or job.template_snapshot or (
-                builtin_entry(job.preset) if c.effects.get("autoLight") or c.effects.get("autoSpeaker") else {}
+                builtin_entry(job.preset) if any(c.effects.get(k) for k in ("autoLight", "autoSpeaker", "autoVoice", "voiceGain")) else {}
             ),
             sound=c.sound_override
             or (c.template_snapshot or job.template_snapshot or builtin_entry(job.preset))[
@@ -359,6 +414,15 @@ def render_options(job,clips):
         )
         for c in clips
     ]
+    if job.manual_format:
+        from .editing import manual_format
+        manual_format(job.workflow, job.manual_format)
+        for row, clip in zip(rows, clips):
+            if job.manual_format != "vertical":
+                row["template"] = builtin_entry("plain")
+                row["sound"] = clip.sound_override or SILENT_BED
+            elif not row["template"]:
+                row["template"] = builtin_entry(job.preset)
     options = dict(clips=rows, preset=job.preset, series=PRESETS[job.preset])
     if job.style_snapshot:
         with open_file(job.source) as source:
@@ -432,9 +496,27 @@ def export(job):
     if clips and not review_marked_cuts(job,clips):
         return
     if clips:
-        engine(job, "export", render_options(job,clips))
-        for c in clips:
-            import_clip(job, c, directory(job) / "reels" / f"reel-{c.number:02}.final.mp4")
+        if job.manual_format:
+            with transaction.atomic():
+                if not ReelJob.objects.filter(pk=job.pk, state=S.RENDERING).update(detail="Preparing Long Videos"):
+                    raise AnalysisEnded
+                job.refresh_from_db()
+                require_access(job)
+                actor = job.destination.owner if job.workspace == "shared" else job.creator
+                job.destination = long_destination(actor, job.source, job.destination)
+                job.save(update_fields=["destination", "updated"])
+        # Free each long export after import so that one batch does not retain
+        # ten multi-hour copies. Saved clips are skipped when retrying.
+        groups = [[c] for c in clips] if job.manual_format else [clips]
+        for group in groups:
+            if job.manual_format and not ReelJob.objects.filter(pk=job.pk, state=S.RENDERING).exists():
+                raise AnalysisEnded
+            engine(job, "export", render_options(job, group))
+            for c in group:
+                path = directory(job) / "reels" / f"reel-{c.number:02}.final.mp4"
+                import_clip(job, c, path)
+                if job.manual_format:
+                    path.unlink(missing_ok=True)
     with transaction.atomic():
         if not ReelJob.objects.filter(pk=job.pk, state=S.RENDERING).update(detail=""):
             raise AnalysisEnded
@@ -442,12 +524,14 @@ def export(job):
         release_unexported_topics(job)
         job.state, job.detail = S.SAVED, ""
         job.save(update_fields=["state", "detail", "updated"])
-        notify(job, "Reels saved to DhruvDrive", job.title)
+        notify(job, "Long videos saved to DhruvDrive" if job.manual_format else "Reels saved to DhruvDrive", job.title)
     shutil.rmtree(directory(job), ignore_errors=True)
 
 
-def process_next(*, scans_only=False):
+def process_next(*, scans_only=False, manual_only=None):
     jobs = ReelJob.objects.filter(workflow="topic_scan") if scans_only else ReelJob.objects.exclude(workflow="topic_scan")
+    if manual_only is not None:
+        jobs = jobs.filter(workflow="manual") if manual_only else jobs.exclude(workflow="manual")
     stopping = jobs.filter(state__in=(S.CANCELLING, S.DELETING)).first()
     if stopping:
         # Only the worker removes scratch, after any running media subprocess has exited.
@@ -464,17 +548,28 @@ def process_next(*, scans_only=False):
                     state=S.CANCELLED, detail="", updated=timezone.now()
                 )
         return True
-    job = jobs.filter(archived=False, state__in=[S.QUEUED, S.APPROVED]).order_by("created").first()
+    job = (jobs.filter(archived=False, state__in=[S.QUEUED, S.APPROVED])
+           .exclude(state=S.QUEUED, channel_upload__next_attempt__gt=timezone.now())
+           .exclude(state=S.QUEUED, channel_upload__monitor__enabled=False)
+           .order_by("created").first())
     if not job:
-        return False if scans_only else process_analysis(topics_only=False)
+        return False if scans_only else process_analysis(topics_only=False, manual_only=manual_only)
     preparing = job.state == S.QUEUED
     working = S.PREPARING if preparing else S.RENDERING
     if not ReelJob.objects.filter(pk=job.pk, state=job.state).update(
         state=working, work_phase="prepare" if preparing else "export", detail="Waiting for the media worker", updated=timezone.now()
     ):
         return True
+    start = time.monotonic()
+    if not preparing:
+        reel_event(job, "REEL_RENDER_STARTED")
     try:
         (prepare if preparing else export)(job)
+        if not preparing and ReelJob.objects.filter(pk=job.pk, state=S.SAVED).exists():
+            from apps.audit.models import AuditEvent
+            request_time = AuditEvent.objects.filter(object_uuid=job.uuid,event_type="REEL_RENDER_REQUESTED").order_by("-created_at").values_list("created_at",flat=True).first()
+            metrics = {"request_seconds":round((timezone.now()-request_time).total_seconds())} if request_time else {}
+            reel_event(job, "REEL_RENDER_FINISHED", seconds=round(time.monotonic() - start), **metrics)
     except AnalysisEnded:
         return True
     except Exception as exc:
@@ -492,6 +587,8 @@ def process_next(*, scans_only=False):
             updated=timezone.now(),
         )
         if updated:
+            if not preparing:
+                reel_event(job, "REEL_RENDER_FAILED", seconds=round(time.monotonic() - start))
             notify(job, "Reel batch needs attention", reason[:450])
     return True
 
@@ -541,16 +638,17 @@ def analyze_topic(task, job, options):
                 terms = topics.search_terms(options["topic"], " ".join(p[2] for p in phrases[:4])[:450])
             except (OSError, ValueError, KeyError, TypeError):
                 terms = [options["topic"]]
-            scores = topics.anchors(doc, options["scope"], terms)
+            scores, evidence = topics.anchors(doc, options["scope"], terms)
             options.update(
                 indexed_phrases=phrases,
                 candidate_groups=topics.candidate_groups(scores, phrases, options["scope"]),
+                search_terms=terms,
             )
             update(
                 "AI is reviewing matching passages in context…"
                 if scores
                 else "Checking the full transcript for related ideas…",
-                topics.preview_matches(doc, scores, options["target"], terms, options["scope"]),
+                topics.preview_matches(doc, scores, evidence, options["target"], options["scope"]),
             )
         else:
             for source in [original / "transcript.json", *original.glob("*.json3")]:
@@ -570,12 +668,14 @@ def analyze_topic(task, job, options):
         return json.loads((stage / "analysis-result.json").read_text())
 
 
-def process_analysis(*, topics_only=None):
+def process_analysis(*, topics_only=None, manual_only=None):
     tasks = ReelAnalysis.objects.filter(status="queued", job__state=S.REVIEW, job__archived=False)
+    if manual_only is not None:
+        tasks = tasks.filter(job__workflow="manual") if manual_only else tasks.exclude(job__workflow="manual")
     if topics_only is True:
         tasks = tasks.filter(kind__in=["topic", "extension"])
     elif topics_only is False:
-        tasks = tasks.exclude(kind="topic")
+        tasks = tasks.exclude(kind__in=["topic", "extension"])
     task = tasks.select_related("job").order_by("pk").first()
     if not task:
         return False
@@ -606,19 +706,38 @@ def process_analysis(*, topics_only=None):
             if task.revision != job.revision:
                 raise AnalysisEnded
             clip = job.clips.get(number=task.parameters["number"])
+            job.manual_format = task.parameters.get("video_format", job.manual_format)
             options = render_options(job, [clip])
             if "proposal" in task.parameters:
                 options["clips"] = [task.parameters["proposal"]]
             options["preview_id"] = task.pk
         if task.kind in ("topic", "extension"):
+            if task.kind == "topic":
+                # A queued search can outlive the worker configuration that created it.
+                from .pipeline import llm_model
+                if task.parameters.get("model") != llm_model():
+                    task.parameters = {**task.parameters, "model": llm_model()}
+                    task.save(update_fields=["parameters"])
             result = analyze_topic(task, job, options)
         else:
-            engine(job, task.kind, options)
+            if task.kind == "picture" and "session" in task.parameters:
+                def check_picture():
+                    if not ReelAnalysis.objects.filter(pk=task.pk, status="running").exists():
+                        raise AnalysisEnded
+
+                engine(job, task.kind, options, progress=check_picture)
+            else:
+                engine(job, task.kind, options)
             result = (
                 {}
                 if task.kind in ("overview", "preview")
                 else json.loads((directory(job) / "analysis-result.json").read_text())
             )
+        if task.kind == "preview":
+            report = directory(job) / f"preview-{task.pk}.json"
+            if report.exists():
+                result = json.loads(report.read_text())
+                report.unlink()
         with transaction.atomic():
             active = ReelAnalysis.objects.filter(
                 pk=task.pk, status="running", job__state=S.REVIEW, job__archived=False
@@ -668,6 +787,7 @@ def expire_drafts():
         detail = (
             "Restore the preview to continue editing."
             if job.draft_at
+            else "Start a new manual draft to continue editing." if job.workflow == "manual"
             else "Start a new batch to generate fresh suggestions."
         )
         if job.youtube_id and job.draft_at and not job.media_digest:

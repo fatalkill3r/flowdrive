@@ -45,7 +45,7 @@ def get_clip(item):
 def sources(user, value):
     item = get_object_or_404(File.objects.active().select_related("folder", "reel_clip__job"), uuid=value)
     clip = get_clip(item)
-    if not clip or not eligible(user, item):
+    if not clip or clip.job.manual_format or not eligible(user, item):
         raise Http404
     base = item
     base_clip = clip

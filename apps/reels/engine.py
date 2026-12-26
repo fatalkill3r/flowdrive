@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 
 import av
@@ -18,25 +19,55 @@ import numpy as np
 from design import artwork, matrix, layout
 from soundtrack import mix
 from sequence import encode
-from effects import geometry, timeline, edge_times, cover_time, tail_frames
+from effects import geometry, timeline, edge_times, cover_time, tail_frames, output_size, render_sections
 from timeline_media import overview, topic_suggestion
-from pipeline import ROOT, NoSpeech, engine_slot, hindi_reel_title, run, save, suggest, transcript, verified_candidates
+from pipeline import ROOT, NoSpeech, check_youtube_tracks, engine_slot, hindi_reel_title, run, save, suggest, transcript, verified_candidates
+from pipeline import replay_duration, INCOMPLETE_RECORDING, selection_speech
+from youtube_language import caption_language, caption_segments, native_caption_urls
+from hindi_speech import UnclearSpeech, validate as validate_hindi
 
 
 def progress(work, message):
     save(work / "progress.json", message)
 
 
+def verify_download(path, info, dl):
+    from yt_dlp.networking.exceptions import RequestError
+
+    expected = info.get("duration")
+    post_live = info.get("live_status") == "post_live"
+    try:
+        check_youtube_tracks(path, expected, post_live=post_live)
+    except ValueError as error:
+        if not post_live or str(error) != INCOMPLETE_RECORDING:
+            raise
+        print(f"Checking replay tracks against broadcast length {expected}s.", flush=True)
+        try:
+            confirmed = replay_duration(info, dl.urlopen)
+        except (OSError, ValueError, KeyError, TypeError, RequestError) as probe_error:
+            print(f"Replay verification failed ({type(probe_error).__name__}).", flush=True)
+            confirmed = None
+        if not confirmed:
+            raise
+        check_youtube_tracks(path, expected, post_live=True, confirmed=confirmed)
+        print(f"Verified both complete DASH tracks at {confirmed:.2f}s (broadcast clock {expected}s).")
+        info["duration"] = confirmed
+
+
 def download(work, options):
     from yt_dlp import YoutubeDL
+    from yt_dlp.utils import DownloadError
 
     video_id = options["youtube"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         raise ValueError("Invalid YouTube recording.")
     url = "https://www.youtube.com/watch?v=" + video_id
     limit = options["max_bytes"]
+    post_live = False
 
     def check_source(info, *, incomplete=False):
+        nonlocal post_live
+        post_live = info.get("live_status") == "post_live"
         if info.get("live_status") in ("is_live", "is_upcoming"):
             return "Choose a completed YouTube recording."
         if (info.get("duration") or 0) > 4 * 3600:
@@ -44,7 +75,6 @@ def download(work, options):
         if (info.get("filesize") or 0) > limit:
             return "This recording exceeds the input size limit."
 
-    lang = options["language"]
     opts = dict(
         quiet=True,
         noplaylist=True,
@@ -52,42 +82,93 @@ def download(work, options):
         socket_timeout=30,
         retries=3,
         fragment_retries=3,
+        concurrent_fragment_downloads=4,
+        noprogress=True,
+        skip_unavailable_fragments=False,
+        overwrites=True,
         max_filesize=limit,
         match_filter=check_source,
-        format="bv[height<=1080][vcodec^=avc1]+ba[ext=m4a]/b[height<=1080]/bv[height<=1080]+ba/b",
-        outtmpl=str(work / "download.%(ext)s"),
+        # yt-dlp assigns preference 10 to the uploader's original audio, including non-M4A tracks.
+        format=("bv[height<=1080][vcodec^=avc1]+ba[language_preference>=10]/"
+                "bv[height<=1080]+ba[language_preference>=10]/b[height<=1080][language_preference>=10]/"
+                "bv[height<=1080][vcodec^=avc1]+ba/b[height<=1080]/bv[height<=1080]+ba/b"),
+        format_sort=["lang", "aext:m4a"],
         merge_output_format="mp4",
         ffmpeg_location="/usr/bin",
         writethumbnail=False,
     )
-    with YoutubeDL(opts) as dl:
-        info = dl.extract_info(url, download=True)
-    paths = [p for p in work.glob("download.*") if p.suffix in {".mp4", ".webm", ".mkv", ".mov", ".3gp"}]
-    if not info or not paths:
-        raise ValueError("YouTube could not supply this recording within the input limits.")
-    if paths[0].stat().st_size > limit:
-        paths[0].unlink()
-        raise ValueError("This recording exceeds the input size limit.")
-    # Caption availability varies independently from access to the recording.
-    original = str(info.get("language") or "").split("-")[0]
-    if options.get("hindi_channel") and info.get("channel_id") == options["hindi_channel"]:
-        lang = "hi"
-    save(work / "youtube-source.json", {"channel_id": info.get("channel_id"), "channel_name": info.get("channel")})
-    preferred = original if lang == "auto" else lang
-    if preferred:
-        subs = {**(info.get("automatic_captions") or {}), **(info.get("subtitles") or {})}
-        for key in (preferred + "-orig", preferred):
-            candidates = [s for s in subs.get(key, []) if s.get("ext") == "json3"]
-            if candidates:
+    # Re-extract a post-live manifest once if a fragment URL stopped working
+    # after yt-dlp exhausted its own retries. Never mix different attempts.
+    for attempt in range(2):
+        with tempfile.TemporaryDirectory(dir=work) as temp:
+            opts["outtmpl"] = str(Path(temp) / "download.%(ext)s")
+            with YoutubeDL(opts) as dl:
                 try:
-                    with YoutubeDL(opts) as dl, dl.urlopen(candidates[0]["url"]) as response:
-                        captions = json.loads(response.read(32 * 1024 * 1024))
-                    if captions.get("events"):
-                        save(work / "captions.json3", captions)
-                except Exception:
-                    pass  # Transcribe the audio when YouTube captions are unavailable.
+                    info = dl.extract_info(url, download=True)
+                except DownloadError as error:
+                    if attempt or not post_live or "[download] Got error: HTTP Error 403:" not in str(error):
+                        raise
+                    print("Replay fragment returned HTTP 403. Requesting a fresh manifest.", flush=True)
+                    progress(work, "Refreshing the YouTube replay download")
+                    continue
+                paths = [p for p in Path(temp).glob("download.*") if p.stem == "download" and p.suffix in {".mp4", ".webm", ".mkv", ".mov", ".3gp"}]
+                if not info or not paths:
+                    raise ValueError("YouTube could not supply this recording within the input limits.")
+                if paths[0].stat().st_size > limit:
+                    raise ValueError("This recording exceeds the input size limit.")
+                verify_download(paths[0], info, dl)
+                source = paths[0].replace(work / paths[0].name)
                 break
-    return paths[0], info.get("title") or video_id
+    youtube_metadata(work, info, options.get("language", "auto"))
+    return source, info.get("title") or video_id
+
+
+def youtube_metadata(work, info, requested="auto"):
+    from yt_dlp import YoutubeDL
+    from yt_dlp.networking.exceptions import RequestError
+
+    # Caption availability varies independently from access to the recording.
+    language = caption_language(info, requested)
+    metadata = {"channel_id": info.get("channel_id"), "channel_name": info.get("channel"), "audio_language": language}
+    path = work / "captions.json3"
+    path.unlink(missing_ok=True)
+    for url in dict.fromkeys(native_caption_urls(info, language)):
+        try:
+            with YoutubeDL({"quiet": True, "cachedir": False, "socket_timeout": 30}) as dl, dl.urlopen(url) as response:
+                captions = json.loads(response.read(32 * 1024 * 1024))
+            rows = caption_segments(captions, info.get("duration"))
+            if rows:
+                if language == "hi":
+                    validate_hindi(rows)
+                save(path, captions)
+                metadata["caption_language"] = language
+                break
+        except (ValueError, OSError, RequestError):
+            continue
+    save(work / "youtube-source.json", metadata)
+
+
+def check_replay_captions(work, video_id, duration, requested):
+    """The live replay may have gained original captions since the media was downloaded."""
+    from yt_dlp import YoutubeDL
+    from yt_dlp.utils import DownloadError
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        return None
+    try:
+        with YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True, "cachedir": False,
+                        "socket_timeout": 10, "retries": 0, "extractor_retries": 0}) as dl:
+            info = dl.extract_info("https://www.youtube.com/watch?v=" + video_id, download=False)
+        # A trimmed YouTube replay cannot supply the timeline of an older local file.
+        if (info and info.get("id") == video_id and info.get("duration")
+                and abs(float(info["duration"]) - duration) <= 2
+                and caption_language(info, requested) == "hi"):
+            youtube_metadata(work, info, requested)
+            if (work / "captions.json3").is_file():
+                return "hi"
+    except (DownloadError, OSError, ValueError):
+        pass
+    return None
 
 
 def browser_copy(source, target):
@@ -241,6 +322,7 @@ def prepare(work, options):
             source.unlink(missing_ok=True)
     meta = json.loads(meta_path.read_text())
     if options["youtube"]:
+        check_youtube_tracks(media)
         with media.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if options.get("digest") and digest != options["digest"]:
@@ -259,13 +341,25 @@ def initial(work, options):
     excluded = options.get("excluded_ranges", [])
     if options.get("followup") and meta["duration"] <= 24 and any(a < meta["duration"] * 1000 and b > 0 for a, b in excluded):
         return {"clips": []}
-    progress(work, "Preparing the transcript")
-    try:
-        segments = transcript(work, media, options["language"])
-    except (NoSpeech, ValueError) as exc:
-        if options.get("monitored") and (isinstance(exc, NoSpeech) or str(exc) == "No speech detected."):
+    progress(work, "Checking speech for complete passages")
+    gaps = []
+    if options.get("monitored"):
+        try:
+            segments, gaps = selection_speech(work, media, options["language"], meta)
+        except NoSpeech:
             return {"clips": []}
-        raise
+        except Exception:
+            # Keep a recoverable speech outage distinct from a genuinely silent recording.
+            traceback.print_exc()
+            return {"speech_pending": True}
+        if gaps:
+            options = dict(options, excluded_ranges=excluded + [
+                [math.floor(a * 1000), math.ceil(b * 1000)] for a, b in gaps
+            ])
+            if meta["duration"] <= 24:
+                return {"speech_pending": True}
+    else:
+        segments = transcript(work, media, options["language"])
     progress(work, "Selecting complete passages")
     if meta["duration"] <= 24:
         title = meta["title"]
@@ -292,6 +386,10 @@ def initial(work, options):
             if ids:
                 evidence.append((i, ids[0], ids[-1]))
         plans = [plans[i] for i, _, _ in verified_candidates(options["topic"], evidence, segments)]
+    if gaps:
+        plans = [p for p in plans if not any(a < p["end"] and p["start"] < b for a, b in gaps)]
+        if not plans:
+            return {"speech_pending": True}
     if plans:
         auto_center(media, plans, 9 / 16 if options["preset"] == "plain" else 1080 / 1360)
     for p in plans:
@@ -301,23 +399,36 @@ def initial(work, options):
     return {"clips": plans}
 
 
-def render_picture(media, clip, target, height, cache):
+def render_picture(media, clip, target, height, cache, width=1080, resize=None, report=None):
     from picture import analyze, shot_filter
     with av.open(media) as src:
         w, h = src.streams.video[0].width, src.streams.video[0].height
     fx = clip.get("effects", {})
+    ranges = render_sections(clip["ranges"]) if clip.get("video_format") else clip["ranges"]
+    if clip.get("video_format") == "original" and fx.get("zoom", 100) <= 100:
+        fx = {**fx, "autoSpeaker": False}
     if fx.get("autoLight") or fx.get("autoSpeaker"):
-        shots = analyze(media, clip["ranges"], cache, height, fx.get("zoom",100))
-        framing = partial(shot_filter, shots, w=w, h=h, height=height, clip=clip)
+        shots = analyze(media, ranges, cache, height, fx.get("zoom", 100), width, report)
+        base = partial(shot_filter, shots, w=w, h=h, width=width, height=height, clip={**clip, "effects": fx})
     else:
-        framing = geometry(w, h, 1080, height, clip["center"], fx)
-    encode(media, clip["ranges"], clip["exposure"], target, framing, fx)
+        fixed = geometry(w, h, width, height, clip["center"], fx)
+        base = lambda begin, end: fixed
+
+    def framing(begin, end):
+        filters = base(begin, end)
+        if resize:
+            filters += f",scale={resize[0]}:{resize[1]}"
+        return filters
+    encode(media, ranges, clip["exposure"], target, framing, fx, report)
 
 
 def render_styled(media, clip, snapshot, target):
     design = snapshot["design"]
     overlay = target.with_suffix(".overlay.png")
-    artwork(design, clip["title"]).save(overlay)
+    image = artwork(design, clip["title"])
+    if snapshot.get("preview"):
+        image = image.resize((360, 640))
+    image.save(overlay)
     layers = "[0:v:0]setsar=1"
     if snapshot["layout"] == "classic":
         # Recover the unobstructed picture in a branded 1080x1920 Studio reel.
@@ -329,7 +440,8 @@ def render_styled(media, clip, snapshot, target):
         layers += (
             ",eq=contrast=1.018:brightness=-0.008:saturation=0.98:gamma=1.012,"
             "colorbalance=rm=0.013:bm=-0.012:rh=0.006:bh=-0.006,unsharp=5:5:0.17:5:5:0.0,"
-            f"pad=1080:1920:0:270:color=0x{color}"
+            + ("pad=360:640:0:90" if snapshot.get("preview") else "pad=1080:1920:0:270")
+            + f":color=0x{color}"
         )
     elif layout(design) == "framed":
         # A flattened source is already portrait. Fit its picture to the new series frame.
@@ -371,19 +483,25 @@ def render_styled(media, clip, snapshot, target):
     run(*args, "-c:v", "libx264", "-preset", "fast", "-threads", "5", *audio)
 
 
-def render_template(work, media, clip, target, duration):
+def render_template(work, media, clip, target, duration, size, preview=False, report=None):
     design = clip["template"]["design"]
     framed = layout(design) == "framed"
     with tempfile.TemporaryDirectory(dir=work) as folder:
         temp = Path(folder)
         clean = temp / "picture.mp4"
-        render_picture(media, clip, clean, 1360 if framed else 1920, work / "picture-cache")
+        resize = ((360, 454) if framed else size) if preview else None
+        with av.open(media) as src:
+            v = src.streams.video[0]
+            width, height = output_size(clip.get("video_format"), v.width, v.height)
+        render_picture(media, clip, clean, 1360 if framed else height, work / "picture-cache", width, resize, report)
+        if report:
+            report("Applying style and audio")
         has_art = framed or any(design[k]["text"] or design[k]["opacity"] for k in ("top", "bottom"))
         if has_art or (design["filter"] != "natural" and design["strength"]):
             styled = temp / "styled.mp4"
-            render_styled(clean, clip, dict(design=design, layout="full", prepared_frame=framed), styled)
+            render_styled(clean, clip, dict(design=design, layout="full", prepared_frame=framed, preview=preview), styled)
             clean = styled
-        mix(clean, target, clip["sound"], clip["number"], duration, framed, clip.get("effects", {}))
+        return mix(clean, target, clip["sound"], clip["number"], duration, framed, clip.get("effects", {}))
 
 
 def visible_cover(video, duration, effects, explicit):
@@ -448,12 +566,22 @@ def render(work, options):
     media = Path(options["source"]) if options.get("style") else work / "sources/video.mp4"
     out = work / "reels"
     out.mkdir(exist_ok=True)
+    gains = {}
+    with av.open(media) as src:
+        source = src.streams.video[0]
+        w, h = source.width, source.height
     for clip in options["clips"]:
         key = clip["id"]
         final = out / (key + ".final.mp4")
         if final.exists():
             continue  # Input to an approved export is immutable.
         progress(work, "Rendering " + clip["title"])
+        fmt = clip.get("video_format")
+        preview = bool(fmt and options.get("preview_id"))
+        size = output_size(fmt, w, h, preview)
+        report = partial(progress, work) if fmt else None
+        if preview:
+            report = partial(save, work.parent / f"preview-{options['preview_id']}.progress.json")
         video = out / (key + ".mp4")
         effects = clip.get("effects",{})
         frames, overlaps = timeline(clip["ranges"],effects)
@@ -470,7 +598,7 @@ def render(work, options):
             else:
                 render_styled(media, clip, style, video)
         elif clip.get("template"):
-            render_template(work, media, clip, video, duration)
+            gains[key] = render_template(work, media, clip, video, duration, size, preview, report)
         elif options["preset"] == "plain":
             render_picture(media, clip, video, 1920, work / "picture-cache")
         else:
@@ -536,6 +664,8 @@ def render(work, options):
         )
         if not cover.exists():
             raise ValueError("The cover is beyond the last video frame. Choose an earlier cover.")
+        if report:
+            report("Finishing fades and verifying the video")
         finish_edges(video, cover, content_frames, effects)
         duration += tail_frames(effects) / 30
         temp = out / (key + ".part.mp4")
@@ -566,20 +696,25 @@ def render(work, options):
         with av.open(temp) as src:
             v = src.streams.video[0]
             if (
-                v.width != 1080
-                or v.height != 1920
+                (v.width, v.height) != size
                 or not src.streams.audio
                 or abs(src.duration / 1e6 - duration) > 0.12
+                or (fmt and any(
+                    stream.duration is None or abs(float(stream.duration * stream.time_base) - duration) > 0.12
+                    for stream in (v, src.streams.audio[0])
+                ))
             ):
                 raise ValueError("The rendered reel failed media verification.")
         temp.replace(final)
         video.unlink()
+    return gains
 
 
 def index_recording(work,options):
     from passage import speech_phrases
     from pipeline import NoSpeech
     media = Path(options["media"]) if "media" in options else work/"input.mp4"
+    language = options.get("audio_language") or options["language"]
     if options.get("youtube"):
         try:
             prepare(work,options)
@@ -588,30 +723,55 @@ def index_recording(work,options):
             save(work/"indexed.json",{"changed":True})
             return
         media = work/"sources/video.mp4"
+        language = json.loads((work / "meta.json").read_text()).get("audio_language") or language
     elif "source" in options: browser_copy(Path(options["source"]), media)
     with av.open(media) as container:
         duration = container.duration/1e6
-    captions = next(work.glob("*.json3"),None)
     cached = (work/"transcript.json").exists()
+    if (not cached and options.get("replay_id") and language in ("auto", "hi")
+            and not any(work.glob("*.json3"))):
+        language = check_replay_captions(work, options["replay_id"], duration, language) or language
+    verified = None
+    if not cached and language == "hi" and options.get("selection_digest"):
+        partial = json.loads((work / "selection-speech.json").read_text())
+        if partial.get("digest") == options["selection_digest"] and partial.get("language") == "hi":
+            verified = partial.get("segments")
     try:
-        with (nullcontext() if cached else engine_slot()):
-            segments = transcript(work,media,options["language"])
+        # A bounded Hindi repair runs only on the CPU. Leave the shared media
+        # slot available for rendering and other foreground tasks.
+        with (nullcontext() if cached or verified else engine_slot()):
+            segments = transcript(work,media,language,duration=duration,verified=verified)
+    except UnclearSpeech as error:
+        save(work/"indexed.json", {"quality_error": str(error)})
+        return
     except (NoSpeech,ValueError) as error:
         if "no speech" not in str(error).lower(): raise
         segments = []
     digest = ""
     if options.get("lookup"):
         with media.open("rb") as stream: digest = hashlib.file_digest(stream,"sha256").hexdigest()
+    captions = next(work.glob("*.json3"),None)
+    method = work / "speech-method.json"
+    provenance = "youtube-captions" if captions else "cached-segments" if cached else "whisper"
+    if not captions and method.exists():
+        provenance = json.loads(method.read_text())["provenance"]
     save(work/"indexed.json",dict(duration=duration,media_digest=digest,segments=segments,
         phrases=speech_phrases(work,segments,duration),captions=json.loads(captions.read_text()) if captions else None,
-        provenance="youtube-captions" if captions else "cached-segments" if cached else "whisper"))
+        provenance=provenance))
 
 
 if __name__ == "__main__":
     work = Path(sys.argv[2])
     options = json.loads((work / "options.json").read_text())
     action = sys.argv[1]
-    with (nullcontext() if action == "index" or (action == "topic" and "indexed_phrases" in options) else engine_slot()):
+    long_video = (
+        (action in ("export", "preview") and any(c.get("video_format") for c in options["clips"]))
+        or (action == "picture" and options.get("video_format"))
+    )
+    if long_video:
+        # A single manual worker processes these independently of model/automation work.
+        os.nice(8)
+    with (nullcontext() if long_video or action == "index" or (action == "topic" and "indexed_phrases" in options) else engine_slot()):
         if action == "index":
             index_recording(work,options)
         elif action == "prepare":
@@ -624,14 +784,23 @@ if __name__ == "__main__":
                 copyfile(work/"meta.json",stage/"meta.json")
                 (work/"picture-cache").mkdir(exist_ok=True)
                 (stage/"picture-cache").symlink_to(work/"picture-cache", target_is_directory=True)
-                render(stage,options)
+                gains = render(stage,options)
+                save(work / f"preview-{options['preview_id']}.json", {"voiceGain": next(iter(gains.values()), 0)})
                 next((stage/"reels").glob("*.final.mp4")).replace(work/f"preview-{options['preview_id']}.mp4")
         elif action == "export":
             render(work, options)
         elif action == "picture":
             from picture import analyze
-            shots = analyze(work/"sources/video.mp4", options["ranges"], work/"picture-cache",
-                            options.get("height",1920), options.get("zoom",100))
+            media = work / "sources/video.mp4"
+            width, height = 1080, options.get("height", 1920)
+            ranges = options["ranges"]
+            if long_video:
+                ranges = render_sections(ranges)
+                if options["video_format"] != "vertical":
+                    with av.open(media) as src:
+                        v = src.streams.video[0]
+                        width, height = output_size(options["video_format"], v.width, v.height)
+            shots = analyze(media, ranges, work/"picture-cache", height, options.get("zoom", 100), width)
             save(work/"analysis-result.json", {"shots":shots})
         elif action == "overview":
             overview(work, work / "sources/video.mp4", options["duration"])

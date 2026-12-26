@@ -17,7 +17,7 @@ from apps.sharing.services.public_links import LINK_EXPIRY_DAYS
 
 from . import youtube_channels as youtube
 from .access import LANGUAGES
-from .channel_automation import INTERVAL, retry_upload
+from .channel_automation import INTERVAL, RETRY_MINUTES, retry_upload
 from .models import ChannelAutomation, ChannelUpload
 from .styles import looks
 
@@ -25,6 +25,7 @@ SALT = "reels.confirm-channel"
 LABELS = {
     "detected": "Checking recording",
     "processing": "Creating reels",
+    "retrying": "Waiting to retry download",
     "skipped": "Skipped",
     "review": "Ready for your review",
     "publishing": "Creating links",
@@ -222,7 +223,7 @@ def channel_detail(request, pk):
         )
         row.uncertain = any(d.state == "uncertain" for d in row.deliveries.all())
     return render(
-        request, "reels/channel_detail.html", {"monitor": monitor, "uploads": rows}
+        request, "reels/channel_detail.html", {"monitor": monitor, "uploads": rows, "retry_limit": len(RETRY_MINUTES)}
     )
 
 

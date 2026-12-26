@@ -1,0 +1,22 @@
+[Unit]
+Description=DhruvDrive local Granth image recognition
+After=network.target flowdrive-qwen4.service
+
+[Service]
+Type=exec
+DynamicUser=yes
+SupplementaryGroups=render video
+CacheDirectory=flowdrive-granth-vision
+Environment=HOME=/var/cache/flowdrive-granth-vision
+WorkingDirectory=/opt/flowdrive-ai
+ExecStart=/opt/flowdrive-ai/llama-b13171/llama-server -m /opt/flowdrive-ai/models/granth-Qwen3-VL-4B-Instruct-Q4_K_M.gguf --mmproj /opt/flowdrive-ai/models/granth-mmproj-F16.gguf --alias granth-vision --host 127.0.0.1 --port 8084 -ngl 99 -fa on -t 6 -c 8192 -np 1 --jinja --no-webui --no-slots --cache-ram 0 --image-max-tokens 1280 --sleep-idle-seconds 300
+Restart=on-failure
+RestartSec=10
+Nice=8
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+UMask=0077
+[Install]
+WantedBy=multi-user.target

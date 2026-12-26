@@ -10,12 +10,26 @@ from itertools import pairwise
 from pathlib import Path
 
 if __package__:
-    from .pipeline import ROOT, ask, object_schema, save, words
+    from .pipeline import ROOT, ask, object_schema, read_whisper, save, words
 else:
-    from pipeline import ROOT, ask, object_schema, save, words
+    from pipeline import ROOT, ask, object_schema, read_whisper, save, words
 
 
-def pause_passages(media, start, end, language, cache):
+def timed_pauses(phrases, pauses):
+    """Use previously verified words only where a measured pause separates two phrases."""
+    rows = []
+    for (_, end, text), (next_start, _, _) in pairwise(phrases):
+        boundary = next((p for p in pauses if end <= p <= next_start and next_start - end <= 2), None)
+        if boundary is None or not text.strip():
+            continue
+        start = rows[-1][1] if rows else pauses[0]
+        words = " ".join(t for a, b, t in phrases if start <= a and b <= boundary)
+        if words:
+            rows.append([start, boundary, words])
+    return rows
+
+
+def pause_passages(media, start, end, language, cache, phrases=()):
     """Transcribe short audio intervals separated at actual pauses, retaining source times."""
     key = hashlib.sha256(
         f"closing-v1 {start:.3f} {end:.3f} {language}".encode()
@@ -87,11 +101,20 @@ def pause_passages(media, start, end, language, cache):
                     out.setparams(src.getparams())
                     out.writeframes(src.readframes(round(b * 16000) - round(a * 16000)))
                 command.extend(["-f", str(piece), "-of", str(folder / str(i))])
-        subprocess.run(command, stdout=subprocess.DEVNULL, check=True, timeout=240)
+        try:
+            subprocess.run(command, stdout=subprocess.DEVNULL, check=True, timeout=240)
+        except (OSError, subprocess.SubprocessError):
+            # Losing the second ASR pass need not invalidate a trusted transcript.
+            # close_reel still requires the following words and a verified conclusion.
+            return timed_pauses(phrases, [round(start + offset, 3) for offset in edges[:-1]])
         rows = []
         for i, (a, b) in enumerate(pairwise(edges)):
-            output = json.loads((folder / f"{i}.json").read_text())
-            text = " ".join(x["text"].strip() for x in output["transcription"]).strip()
+            try:
+                output = read_whisper(folder / f"{i}.json", folder / f"{i}.wav", language)
+            except ValueError:
+                # Do not approve an ending whose spoken evidence is unreadable.
+                return []
+            text = " ".join(x["text"].strip() for x in output).strip()
             rows.append([round(start + a, 3), round(start + b, 3), text])
     save(dest, rows)
     return rows
@@ -276,5 +299,5 @@ def resolve(
     stop = min(duration, end + 48)
     if stop <= start:
         return None
-    rows = pause_passages(media, start, stop, language, cache)
+    rows = pause_passages(media, start, stop, language, cache, phrases)
     return close_reel(phrases, ranges, title, rows, minimum, maximum, query)

@@ -12,6 +12,7 @@ from apps.files.services.storage import open_file
 from apps.files.services.thumbnails import open_thumbnail,open_image_preview
 from .models import ShareLink
 from apps.activity.models import Activity
+from apps.analytics.tracking import downloaded, preview_page
 def _public_event(link,action,item): Activity.objects.create(user=link.created_by,action=action,object_type="folder" if isinstance(item,Folder) else "file",object_uuid=item.uuid,object_name=getattr(item,"name",getattr(item,"display_name","")),metadata={"public":True})
 
 def _link(token):
@@ -39,7 +40,7 @@ def public_item(request,token,folder_uuid=None):
         return render(request,"sharing/password.html",{"invalid":request.method=="POST"})
     ShareLink.objects.filter(pk=link.pk).update(access_count=F("access_count")+1,last_accessed_at=timezone.now())
     _public_event(link,"public_access",link.item)
-    if link.file:return render(request,"sharing/public_file.html",{"link":link,"item":link.file,"kind":preview_kind(link.file)})
+    if link.file:return preview_page(request,"sharing/public_file.html",{"link":link,"item":link.file,"kind":preview_kind(link.file)})
     root=link.folder; folder=root
     if folder_uuid:
         folder=get_object_or_404(Folder.objects.active(),uuid=folder_uuid)
@@ -60,8 +61,11 @@ def public_file(request,token,file_uuid,download=False):
     if not download and item.mime_type == "video/mp4" and getattr(item, "reel_clip", None):
         from apps.reels.media import stream_video
         return stream_video(request, open_file(item))
-    if download:_public_event(link,"public_download",item)
-    return FileResponse(open_file(item),as_attachment=download,filename=item.display_name if download else None,content_type=item.mime_type)
+    response = FileResponse(open_file(item),as_attachment=download,filename=item.display_name if download else None,content_type=item.mime_type)
+    if download and request.method == "GET":
+        _public_event(link,"public_download",item)
+        return downloaded(request, response, [item], link)
+    return response
 def public_preview_page(request,token,file_uuid):
     link=_link(token)
     if not link or not _unlocked(request,link):raise Http404
@@ -75,7 +79,7 @@ def public_preview_page(request,token,file_uuid):
                 if index:previous_item=gallery[index-1]
                 if index+1<len(gallery):next_item=gallery[index+1]
                 break
-    return render(request,"sharing/public_file.html",{"link":link,"item":item,"kind":kind,"previous_item":previous_item,"next_item":next_item,"gallery_index":gallery_index,"gallery_count":gallery_count})
+    return preview_page(request,"sharing/public_file.html",{"link":link,"item":item,"kind":kind,"previous_item":previous_item,"next_item":next_item,"gallery_index":gallery_index,"gallery_count":gallery_count})
 def public_reel_poster(request, token, file_uuid):
     from apps.reels.media import reel_poster
 
@@ -108,13 +112,15 @@ def public_folder_zip(request,token):
     link=_link(token)
     if not link or not link.folder_id or not link.allow_download or not _unlocked(request,link):raise Http404
     temp=tempfile.TemporaryFile()
+    members = []
     with zipfile.ZipFile(temp,"w",zipfile.ZIP_DEFLATED) as archive:
         def add(folder,prefix=""):
-            for item in folder.files.active():
+            for item in folder.files.active().select_related("reel_clip"):
                 with open_file(item) as stream:archive.write(stream.name,prefix+item.display_name)
+                if item.has_reel_cover: members.append(item)
             for child in folder.children.active():add(child,prefix+child.name+"/")
         add(link.folder,link.folder.name+"/")
-    temp.seek(0);return FileResponse(temp,as_attachment=True,filename=f"{link.folder.name}.zip")
+    temp.seek(0);return downloaded(request, FileResponse(temp,as_attachment=True,filename=f"{link.folder.name}.zip"), members, link, archive=True)
 @require_POST
 def public_selected_zip(request,token):
     link=_link(token)
@@ -130,4 +136,4 @@ def public_selected_zip(request,token):
         for item in selected:
             with open_file(item) as stream:archive.write(stream.name,item.display_name)
             _public_event(link,"public_download",item)
-    temp.seek(0);return FileResponse(temp,as_attachment=True,filename=f"{link.folder.name}-selected.zip")
+    temp.seek(0);return downloaded(request, FileResponse(temp,as_attachment=True,filename=f"{link.folder.name}-selected.zip"), selected, link, archive=True)

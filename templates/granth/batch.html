@@ -1,0 +1,37 @@
+{% extends 'granth/base.html' %}{% block inventory %}
+<section class="g-card" {% if loading %}data-refresh{% endif %}>
+<div class="g-row between"><h2>{{ job.name }}</h2><span class="pill {{ job.state }}">{{ job.state|capfirst }}</span></div>
+{% if loading %}<small>You can leave this page. Check progress from My jobs.</small>{% endif %}
+{% if job.message %}<p class="g-note">{{ job.message }}</p>{% endif %}
+{% if job.kind == 'scan' %}
+<progress value="{{ completed }}" max="{{ total }}" aria-label="Scans complete"></progress>
+<p>{{ completed }} of {{ total }} processed · {{ counts.ready|default:0 }} ready · {{ counts.pending|default:0 }} pending approval · {{ counts.failed|default:0 }} failed · {{ counts.skipped|default:0 }} skipped</p>
+<form method="post" class="g-row">{% csrf_token %}
+{% if job.state == 'paused' %}<button class="gbtn" name="action" value="resume">Resume</button>{% elif job.state == 'running' %}<button class="gbtn" name="action" value="pause">Pause</button>{% endif %}
+{% if job.state == 'running' or job.state == 'paused' %}<button name="action" value="cancel" class="gbtn" data-confirm="Skip all waiting scans? Finished scans will be kept.">Cancel remaining</button>{% elif job.state == 'done' and counts.failed %}<button class="gbtn" name="action" value="retry">Retry failed scans</button>{% endif %}
+</form>
+{% if candidates %}{% include 'granth/suggestions.html' %}{% endif %}
+<h3>Scan results</h3>
+{% if counts.grouped %}<small>{{ counts.grouped }} photo{{ counts.grouped|pluralize }} included in combined drafts</small>{% endif %}
+{% include 'granth/entries.html' %}
+{% elif job.kind == 'import' %}
+<p>{{ job.payload.count }} row{{ job.payload.count|pluralize }} · {{ job.payload.errors }} with errors</p>
+{% if job.state == 'preview' %}
+{% if job.payload.errors %}<p class="g-note">Nothing has been imported. Fix the original spreadsheet and upload it again.</p>
+<div class="g-row"><a href="{% url 'granth:download' job.uuid %}" class="gbtn">Download errors</a><a href="{% url 'granth:upload' %}">Upload corrected file</a></div>
+{% else %}<p class="g-note">Each count replaces the current shelf total and condition counts. Blank condition fields become zero. Check all pages before applying.</p>
+<form method="post">{% csrf_token %}<button class="gbtn primary" name="action" value="apply" data-confirm="Apply all reviewed rows to the shared inventory?">Confirm import</button></form>{% endif %}
+{% else %}<a class="gbtn" href="{% url 'granth:index' %}">Open catalogue</a>{% endif %}
+{% for row in items %}<article class="g-divider">
+<div class="g-row between"><b>{{ row.line }} · {% firstof row.data.title row.raw.title row.raw.id 'Missing title' %}</b>
+{% if row.errors %}<span class="pill failed">Check row</span>{% else %}<span class="pill">{{ row.action }}</span>{% endif %}</div>
+{% if row.errors %}<p class="g-error">{{ row.errors }}</p>{% else %}
+<small>{{ row.data.author }} · {{ row.data.publisher }} {{ row.data.year }} {{ row.data.edition }} {{ row.data.volume }} {{ row.data.match }}</small>
+{% if row.data.location %}{{ row.data.location }} · {{ row.baseline.location.1 }} → {{ row.data.quantity }} copies
+<small>{{ row.data.damaged }} damaged · {{ row.data.binding }} need binding · {{ row.data.reserved }} reserved</small>{% else %}Catalogue only{% endif %}
+{% endif %}</article>{% endfor %}
+{% include 'granth/page.html' %}
+{% elif job.state == 'done' %}<a href="{% url 'granth:download' job.uuid %}" class="gbtn primary"><i class="bi bi-download"></i> Download {{ job.payload.fmt|upper }}</a>
+{% elif loading %}<progress aria-label="Preparing report"></progress>{% endif %}
+</section>
+{% endblock %}

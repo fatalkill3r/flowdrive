@@ -2,25 +2,49 @@
 {{ editor_rows|json_script:"rs-edit-data" }}{{ catalog|json_script:"cut-templates" }}{{ matrices|json_script:"cut-matrices" }}
 <div id="cut-editor" data-topic-reel="{{ job.workflow }}" data-finished="{% url 'reels:finished_preview' job.uuid %}" data-graphic="{% url 'reels:template_preview' %}" data-duration="{{ job.duration }}" data-revision="{{ job.revision }}" data-saved="{{ job.draft_at|yesno:'1,0' }}"
  {% if picture_controls %}data-picture="{% url 'reels:picture_analysis' job.uuid %}"{% endif %}
- data-save="{% url 'reels:edits' job.uuid %}" data-status="{% url 'reels:editor_status' job.uuid %}"
+ data-transcript="{% url 'reels:transcript_page' job.uuid %}" data-save="{% url 'reels:edits' job.uuid %}" data-status="{% url 'reels:editor_status' job.uuid %}"
  data-topic="{% url 'reels:topic' job.uuid %}" data-extend="{% url 'reels:extend_topic' job.uuid %}" data-excerpts="{% url 'reels:passage_excerpts' job.uuid %}" data-strip="{% url 'reels:strip' job.uuid %}">
 {% csrf_token %}
 {% if job.workflow == "topic_reels" %}<p>Each finished topic reel must be 90–120 seconds including transitions.</p>{% endif %}
+{% if job.workflow == "manual" %}
+<section class="rs-card manual-output">
+  <label class="rs-field"><span id="project-format-label">Project format</span>
+    <select id="manual-format">
+      <option value="">Short reel · up to 2 min</option>
+      <optgroup label="Long video · up to the full recording">{% include 'reels/video_formats.html' with selected_format=job.manual_format %}</optgroup>
+    </select>
+  </label>
+  <div><strong id="manual-total" aria-live="polite"></strong><small id="manual-note"></small></div>
+</section>
+{% endif %}
 <nav id="clip-tabs" class="rs-tabs" aria-label="Reels"></nav>
-<div class="cut-actions timeline-shortcuts"><button type="button" id="open-passages">Edit passages</button><button type="button" id="open-topic">Find passages by topic</button></div>
+<div class="cut-actions timeline-shortcuts"><button type="button" id="open-passages">Edit passages</button>{% if job.workflow == "manual" %}<button type="button" id="whole-recording" hidden>Use full recording</button>{% endif %}<button type="button" id="open-topic">Find passages by topic</button></div>
+{% include 'reels/transcript_editor.html' %}
 <div class="cut-grid">
   <section class="rs-stage cut-stage">
-    <div class="rs-stage-top"><span>Reel preview</span><span>9:16</span></div>
+    <div class="rs-stage-top"><span id="stage-label">Reel preview</span><span id="stage-shape">9:16</span></div>
     <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><filter id="cut-light" color-interpolation-filters="sRGB"><feComponentTransfer><feFuncR type="table"/><feFuncG type="table"/><feFuncB type="table"/></feComponentTransfer></filter><filter id="cut-grade" color-interpolation-filters="sRGB"><feColorMatrix id="cut-matrix" type="matrix"/></filter></defs></svg>
     <div class="rs-portrait unified-preview" id="cut-picture"><div class="cut-aperture"><video id="picture" src="{% url 'reels:source' job.uuid %}" preload="auto" playsinline></video></div><img id="cut-art" alt="" hidden></div>
-    <div class="cut-play"><button type="button" id="play-edit">Play reel</button><button type="button" id="play-source">Play recording</button></div>
+    <div class="cut-play"><button type="button" id="play-edit">Preview full reel</button><button type="button" id="play-source">Play recording</button></div>
     <output id="position"></output>
-    <small id="finished-status" role="status"></small>
-    <dialog id="finished-dialog" aria-label="Finished reel preview"><button type="button" id="close-finished" autofocus>Close preview</button><video id="finished-player" controls playsinline></video></dialog>
+    <dialog id="finished-dialog" aria-labelledby="full-preview-heading">
+      <div class="cut-actions"><strong id="full-preview-heading">Full reel preview</strong><button type="button" id="close-finished" autofocus>Close preview</button></div>
+      <p id="preview-progress" role="status"></p>
+      <video id="finished-player" controls playsinline hidden></video>
+      <div id="preview-navigation" hidden><p id="preview-passage"></p><div class="cut-actions">
+        <button type="button" id="preview-prev">Previous passage</button><button type="button" id="preview-next">Next passage</button>
+        <button type="button" id="preview-edit">Edit this passage</button><button type="button" id="preview-compare" hidden>Hear without boost</button>
+      </div></div>
+    </dialog>
   </section>
   <section class="rs-card cut-tools">
-    <div class="rs-title-row"><h2>Reel settings</h2><label><input type="checkbox" id="include"> Include in export</label></div>
+    <div class="rs-title-row"><h2 id="settings-label">Reel settings</h2><label><input type="checkbox" id="include"> Include in export</label></div>
     <label class="rs-field">Template<select id="cut-template"><option value="current">Saved template</option>{% for t in catalog %}<option value="{{ t.key }}">{{ t.name }}</option>{% endfor %}</select></label>
+    <fieldset class="voice-settings"><legend>Original audio</legend>
+      <label><input type="checkbox" id="auto-voice"> Automatically boost quiet audio</label>
+      <label class="rs-field">Volume boost <output id="voice-level"></output><input id="voice-gain" type="range" min="0" max="12" step="0.5"></label>
+      <small>Use the finished preview to hear the mix and compare the original level.</small>
+    </fieldset>
     <details id="cut-sound-panel"><summary>Background sound <small id="cut-sound-label"></small></summary>
     <label class="cut-sound-inherit"><input type="checkbox" id="use-template-sound"> Use template sound</label>{% include 'reels/sound_controls.html' %}</details>
     <label class="rs-field">Title<input id="cut-title" maxlength="100"></label>
@@ -42,32 +66,33 @@
     <div class="cut-actions"><button id="compare" type="button" aria-pressed="false">Show original picture</button><button id="reset-ev" type="button">Reset exposure</button></div>
     <div class="cut-actions"><button id="set-cover" type="button">Use current frame as cover</button><button id="auto-cover" type="button">Automatic cover</button><button id="view-cover" type="button">Show cover</button><small id="cover-time"></small></div>
     <details id="ai-panel"><summary>Suggest cuts by topic</summary>
-      <div class="cut-ai"><label class="rs-field">Topic<input id="cut-topic" maxlength="500" value="{{ job.topic }}" placeholder="What should this reel explain?"></label>
+      <div class="cut-ai"><label class="rs-field">Topic<input id="cut-topic" maxlength="500" value="{{ job.topic }}" placeholder="What should this video explain?"></label>
       <div class="rs-pair"><label class="rs-field">Search within<select id="ai-scope"><option value="marks">Marked time range</option><option value="source">Whole recording</option></select></label>
       <label class="rs-field">Target length (seconds)<input id="ai-target" type="number" step="1" min="1" max="120" value="120"></label></div>
       <div><button type="button" id="ask-ai">Find relevant passages</button></div><div><p id="ai-progress" role="status"></p><div id="ai-result"></div><small id="extension-preview-status" role="status"></small></div></div>
     </details>
     <small class="rs-template-note"><a href="{% url 'reels:templates' %}" target="_blank" rel="noopener">Manage reel templates ↗</a></small>
-    <details id="starting-excerpt" hidden><summary>Starting passage transcript</summary><p id="excerpt-text"></p></details>
+    <details id="starting-excerpt" hidden><summary>Starting passage transcript</summary><p id="excerpt-text" translate="no"></p></details>
     <div id="initial-status" aria-live="polite"></div>
   </section>
 </div>
 <section class="rs-card cut-timeline" aria-label="Edit reel passages">
   <div id="passage-list">
     <h2 id="passage-heading" tabindex="-1">Passages in your reel</h2><p id="cut-length"></p>
+    {% if job.workflow == "manual" %}<button type="button" data-switch-long hidden>Switch to long video</button>{% endif %}
     <div class="cut-actions"><button type="button" id="mark-range">Mark a range</button><button type="button" id="undo" hidden>Undo last change</button></div>
     <span id="passage-feedback" role="status"></span>
     <div id="passages"></div>
   </div>
   <div id="range-editor" hidden>
   <button type="button" id="back-passages">Back to passages</button>
-  <h2 id="range-heading" tabindex="-1">Mark a range</h2><p id="range-excerpt" class="passage-excerpt" hidden></p>
+  <h2 id="range-heading" tabindex="-1">Mark a range</h2><p id="range-excerpt" translate="no" class="passage-excerpt" hidden></p>
   <div class="cut-actions timeline-views" role="group" aria-label="Timeline view"><button type="button" id="zoom-detail">Passage detail</button><button type="button" id="zoom-fit">Whole recording</button></div>
   <div id="track-scroll"><div id="track" tabindex="0" role="slider" aria-label="Recording playhead" aria-keyshortcuts="Space" aria-valuemin="0" aria-valuenow="0">
     <canvas id="track-art"></canvas><div id="kept-bands"></div><div id="marked-region"></div>
     <button type="button" id="handle-in" class="cut-handle" aria-label="Drag passage start">Start</button><button type="button" id="handle-out" class="cut-handle" aria-label="Drag passage end">End</button><div id="play-line"></div>
   </div></div>
-  <div class="rs-title-row cut-legend"><span><i></i> In reel <i></i> Outside reel</span><span id="source-length"></span></div>
+  <div class="rs-title-row cut-legend"><span><i></i> Included <i></i> Excluded</span><span id="source-length"></span></div>
   <div class="cut-actions">
     <button type="button" id="play-from-here" aria-controls="picture" aria-describedby="range-position">Play from here</button>
     <button id="preview-range" type="button" aria-controls="picture">Preview passage</button>
@@ -79,7 +104,7 @@
     <label class="rs-field">Start <input id="mark-in" inputmode="text" spellcheck="false" aria-describedby="time-format"></label>
     <label class="rs-field">End <input id="mark-out" inputmode="text" spellcheck="false" aria-describedby="time-format"></label>
   </div>
-  <small id="time-format">Use minutes:seconds or enter seconds.</small>
+  <small id="time-format">Enter hours:minutes:seconds, minutes:seconds or seconds.</small>
   <div class="range-summary"><span>Passage length</span><strong id="range-length"></strong></div>
   <details class="range-options"><summary>Playback position and zoom</summary>
     <div class="cut-actions"><button type="button" id="in-here">Set start here</button><button type="button" id="out-here">Set end here</button></div>
@@ -92,7 +117,12 @@
   <details class="range-options" id="replace-options"><summary>More options</summary><button type="button" id="only">Replace all passages with this range</button></details>
   </div>
 </section>
-{% if ending_review %}<section class="rs-card"><h2>Review the closing words</h2><p id="ending-note" role="status"></p><button type="button" id="use-ending" class="btn btn-light" hidden>Use suggested cut</button>
+{% if ending_review %}<section class="rs-card"><h2>Review the closing words</h2><p id="ending-note" role="status"></p><blockquote id="ending-quote" translate="no" class="passage-excerpt" hidden></blockquote><button type="button" id="listen-ending">Listen to closing words</button><button type="button" id="use-ending" class="btn btn-light" hidden>Use suggested cut</button>
 <label class="rs-field"><span><input type="checkbox" id="reviewed-ending"> I listened to the endings of the included reels. Use my marked cuts.</span></label></section>{% endif %}
-<div class="rs-actions"><div><small id="save-state" role="status"></small><div id="edit-message" role="alert"></div></div><div class="cut-actions"><button type="button" id="save-draft" class="btn btn-light">Save draft</button><button type="button" id="export" class="btn btn-primary">Render to {{ PRODUCT_NAME }}</button></div></div>
+{% if job.workflow == "manual" %}
+<div class="long-warning" id="long-warning" role="status" hidden>
+  <span></span> <button type="button" data-switch-long>Switch to long video</button>
+</div>
+{% endif %}
+<div class="rs-actions"><div><small id="save-state" role="status"></small><div id="edit-message" role="alert"></div></div><div class="cut-actions"><button type="button" id="preview-all" class="btn btn-light">Preview full reel</button><button type="button" id="save-draft" class="btn btn-light">Save draft</button><button type="button" id="export" class="btn btn-primary">Render to {{ PRODUCT_NAME }}</button></div></div>
 </div>

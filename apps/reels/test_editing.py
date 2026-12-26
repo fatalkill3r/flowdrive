@@ -87,6 +87,167 @@ class ReelEditingTests(TestCase):
         self.source.save(update_fields=["checksum"])
         self.assertEqual(self.post("passage_excerpts", ranges=ranges).status_code, 403)
 
+    def test_transcript_pages_and_word_boundaries(self):
+        from .transcripts import document, publish
+
+        url = reverse("reels:transcript_page", args=[self.job.uuid])
+        self.assertEqual(self.client.get(url).json()["state"], "queued")
+        phrases = [[i, i+1, "ज्ञान है।" if i in (0, 35) else "अन्य वाक्य।"] for i in range(42)]
+        captions = {"events": [{"tStartMs": 0, "segs": [{"utf8": "ज्ञान"}, {"utf8": "है।", "tOffsetMs": 400}]}]}
+        publish(document(self.source), dict(duration=300, phrases=phrases, segments=[], captions=captions,
+                                            provenance="youtube-captions"))
+        page = self.client.get(url).json()
+        self.assertEqual(page["rows"][0]["words"], [[0, 400, "ज्ञान"], [400, 1000, "है।"]])
+        self.assertEqual(page["rows"][1]["words"], [])
+        self.assertEqual(self.client.get(url, {"first":page["next"]}).json()["rows"][0]["position"], 32)
+        full = self.client.get(url, {"layout": "paragraphs"}).json()
+        self.assertEqual([row["text"] for row in full["rows"]], [phrase[2] for phrase in phrases])
+        self.assertEqual(full["rows"][0]["words"], page["rows"][0]["words"])
+        self.assertEqual([row["position"] for row in full["rows"] if row.get("paragraph_start")], [0, 28])
+        self.assertIsNone(full["next"])
+        self.assertIsNone(full["previous"])
+        for cursor, direction, expected in [(0, "next", 35), (35, "next", 0), (0, "previous", 35)]:
+            self.assertEqual(self.client.get(url, {"q":"ज्ञान", "cursor":cursor, "direction":direction}).json()["hit"], expected)
+        self.assertIsNone(self.client.get(url, {"q":"missing"}).json()["hit"])
+        self.client.force_login(studio_user("outside-transcript-editor"))
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.get(url, {"layout": "paragraphs"}).status_code, 404)
+
+    def test_paragraph_breaks_at_pauses_and_in_unpunctuated_speech(self):
+        from .transcript_editor import mark_paragraphs
+
+        rows = [dict(start=0, end=1000, text="एक वाक्य"),
+                dict(start=5000, end=6000, text="एक " * 60),
+                dict(start=6100, end=7000, text="दो " * 50),
+                dict(start=7100, end=8000, text="समाप्त")]
+        mark_paragraphs(rows)
+        self.assertEqual([i for i, row in enumerate(rows) if row.get("paragraph_start")], [0, 1, 3])
+
+    def test_transcript_layout_is_a_personal_preference(self):
+        from django.contrib.auth import get_user_model
+
+        url = reverse("reels:transcript_layout")
+        detail = reverse("reels:detail", args=[self.job.uuid])
+        self.assertEqual(self.user.profile.transcript_layout, "timed")
+        self.assertEqual(self.client.get(url).status_code, 405)
+        self.assertEqual(self.client.post(url, {"layout": "paragraphs"}).json(), {"layout": "paragraphs"})
+        self.assertContains(self.client.get(detail), 'value="paragraphs" selected')
+        self.assertEqual(self.client.post(url, {"layout": "unknown"}).status_code, 400)
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.transcript_layout, "paragraphs")
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.revision, 0)
+        other = studio_user("other-layout")
+        self.assertEqual(other.profile.transcript_layout, "timed")
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.post(url, {"layout": "timed"}).status_code, 200)
+        self.client.force_login(get_user_model().objects.create_user("no-studio-layout"))
+        self.assertEqual(self.client.post(url, {"layout": "paragraphs"}).status_code, 403)
+
+    def test_voice_settings_are_per_reel_and_preview_is_readonly(self):
+        self.rows[0]["effects"].update(autoVoice=True, voiceGain=6)
+        result = self.post("finished_preview", number=1, revision=0, proposal=self.rows[0])
+        preview = self.job.analyses.get(pk=result.json()["id"]).parameters["proposal"]
+        self.assertTrue(preview["effects"]["autoVoice"])
+        self.clip.refresh_from_db()
+        self.assertNotIn("autoVoice", self.clip.effects)
+        self.post("edits", action="draft", revision=0, clips=self.rows)
+        self.clip.refresh_from_db()
+        self.other.refresh_from_db()
+        self.assertEqual(self.clip.effects["voiceGain"], 6)
+        self.assertFalse(self.other.effects["autoVoice"])
+        self.rows[0]["effects"]["voiceGain"] = 13
+        self.assertEqual(self.post("edits", action="draft", revision=1, clips=self.rows).status_code, 400)
+
+    def test_manual_long_switch_preserves_draft_and_validates_before_render(self):
+        from .batches import used_ranges
+        from .jobs import process_next
+
+        self.job.workflow = "manual"
+        self.job.save()
+        self.rows[0]["ranges"] = [[0, 130000], [150000, 300000]]
+        common = dict(revision=0, clips=self.rows)
+        self.assertEqual(self.post("edits", action="render", **common).status_code, 400)
+        for invalid in ("xxx", True, 1, None):
+            self.assertEqual(self.post("edits", action="draft", manualFormat=invalid, **common).status_code, 400)
+        self.assertEqual(self.post("edits", action="draft", manualFormat="original", **common).status_code, 200)
+        self.assertEqual(self.post("edits", action="draft", manualFormat="landscape", **common).status_code, 409)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.manual_format, "original")
+        self.assertEqual(used_ranges(self.user, self.job), [])
+        common["revision"] = 1
+        self.assertEqual(self.post("edits", action="render", manualFormat="", **common).status_code, 400)
+        self.assertEqual(self.post("edits", action="render", **common).status_code, 200)
+        self.assertFalse(process_next(manual_only=False))
+
+        def render(job, action, options):
+            self.assertEqual(action, "export")
+            self.assertEqual(options["clips"][0]["video_format"], "original")
+            self.assertEqual(options["clips"][0]["ranges"], self.rows[0]["ranges"])
+            out = directory(job) / "reels"
+            out.mkdir(parents=True)
+            (out / "reel-01.final.mp4").write_bytes(b"long video output")
+
+        with patch("apps.reels.jobs.engine", side_effect=render):
+            self.assertTrue(process_next(manual_only=True))
+        self.job.refresh_from_db()
+        self.clip.refresh_from_db()
+        self.assertEqual(self.job.state, "saved", self.job.detail)
+        self.assertEqual(self.job.destination.name, "Long Videos")
+        self.assertEqual(self.clip.output.folder, self.job.destination)
+        self.assertEqual(self.clip.output.size, 17)
+        self.assertEqual(self.clip.output.owner.profile.storage_used, 17)
+        self.assertFalse(self.job.analyses.filter(kind="cutcheck").exists())
+
+    def test_long_format_manual_only_and_source_boundaries(self):
+        setup = reverse("reels:studio")
+        data = dict(mode="youtube", url="https://youtu.be/abcdefghijk", output="long")
+        self.assertEqual(self.client.post(setup, data).status_code, 400)
+        self.assertEqual(self.client.post(setup, {**data, "creation":"manual", "format":"invalid"}).status_code, 400)
+        self.assertEqual(self.client.post(setup, {**data, "creation":"manual"}).status_code, 302)
+        self.assertEqual(ReelJob.objects.get(youtube_id="abcdefghijk").manual_format, "original")
+        self.rows[0]["ranges"] = [[0, 250000]]
+        payload = dict(action="render", manualFormat="vertical", revision=0, clips=self.rows)
+        self.assertEqual(self.post("edits", **payload).status_code, 400)
+        self.assertEqual(self.post("finished_preview", manualFormat="vertical", revision=0, number=1, proposal=self.rows[0]).status_code, 400)
+        self.job.workflow = "manual"
+        self.job.save()
+        for invalid in ([[0, 300001]], [[0, 210000], [200000, 250000]], [[0, 900]], []):
+            self.rows[0].update(ranges=invalid, cover=0)
+            self.assertEqual(self.post("edits", **payload).status_code, 400)
+        self.job.refresh_from_db()
+        self.assertEqual((self.job.manual_format, self.job.revision), ("", 0))
+
+    def test_unsaved_long_preview_keeps_draft_unchanged(self):
+        self.job.workflow = "manual"
+        self.job.save()
+        self.rows[0].update(ranges=[[1000, 222000]])
+        data = dict(number=1, revision=0, proposal=self.rows[0])
+        self.assertEqual(self.post("finished_preview", **data).status_code, 400)
+        for fmt in ("landscape", "original", "vertical"):
+            r = self.post("finished_preview", manualFormat=fmt, **data)
+            self.assertEqual(r.status_code, 200)
+            task = self.job.analyses.get(pk=r.json()["id"])
+            self.assertEqual(task.parameters["proposal"]["video_format"], fmt)
+            self.assertEqual(self.post("picture_analysis", manualFormat=fmt, ranges=self.rows[0]["ranges"]).status_code, 200)
+        self.assertEqual(self.job.analyses.filter(kind="preview").count(), 3)
+        self.job.refresh_from_db()
+        self.assertEqual((self.job.manual_format, self.job.revision), ("", 0))
+
+    def test_long_clock_keeps_only_real_joins_and_even_geometry(self):
+        from .effects import output_size, render_sections, finished_frames
+
+        self.assertEqual(output_size("original", 3840, 2160), (1920, 1080))
+        self.assertEqual(output_size("original", 720, 1280), (720, 1280))
+        self.assertEqual(output_size("original", 1080, 1080), (1080, 1080))
+        self.assertEqual(output_size("landscape", 1080, 1920, True), (640, 360))
+        self.assertEqual(output_size("vertical", 1920, 1080, True), (360, 640))
+        rows = [[1, 123450], [145000, 3645227]]
+        sections = render_sections(rows)
+        self.assertTrue(all(b-a <= 120000 for a, b in sections))
+        fx = dict(join=300, joins={"123450-145000": 500}, speechTail=True, fadeOut=600)
+        self.assertEqual(finished_frames(rows, fx), finished_frames(sections, fx))
+
     def test_draft_render_and_conflict(self):
         self.rows[0]["ranges"] = [[0, 300000]]
         self.assertEqual(self.post("edits", action="draft", revision=0, clips=self.rows).status_code, 200)
@@ -230,6 +391,17 @@ class ReelEditingTests(TestCase):
         self.source.checksum="replaced"
         self.source.save()
         self.assertEqual(self.post("topic",**params).status_code,403)
+
+    def test_search_does_not_reuse_another_models_verdict(self):
+        params = dict(scope=[0, 300000], target=15000, topic="ज्ञान", revision=0, number=1)
+        with patch.dict("os.environ", REEL_LLM_MODEL="q3"):
+            task = self.post("topic", **params).json()["task"]
+            self.job.analyses.filter(pk=task["id"]).update(status="done", result={"passages": []})
+            self.assertEqual(self.post("topic", **params).status_code, 200)
+        with patch.dict("os.environ", REEL_LLM_MODEL="q4"):
+            fresh = self.post("topic", **params)
+            self.assertEqual(fresh.status_code, 202)
+            self.assertNotEqual(fresh.json()["task"]["id"], task["id"])
 
     def test_topic_shortlist_covers_the_requested_recording(self):
         from .topics import shortlist

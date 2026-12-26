@@ -66,3 +66,22 @@ class DiscoveryTests(TestCase):
             with self.assertRaisesRegex(ValueError, "no Hindi transcript"):
                 pipeline.hindi_reel_title("मनुष्य गति", "foreign foreign foreign")
             model.assert_not_called()
+
+    def test_channel_titles_at_the_schema_limit_are_rewritten_before_rendering(self):
+        title = "सम्यक दर्शन की प्राप्ति की प्रक्रिया और उसमें विपरीत कारणों से बाधा की"
+        self.assertEqual(len(title), 70)
+        excerpt = "सम्यक दर्शन की प्राप्ति नहीं भी होती।"
+        with patch.object(pipeline, "ask", side_effect=[{"title": "सम्यक दर्शन —"}, {"title": "सम्यक दर्शन की प्राप्ति"}]) as model:
+            self.assertEqual(pipeline.hindi_reel_title(title, excerpt), "सम्यक दर्शन की प्राप्ति")
+            self.assertEqual(model.call_count, 2)
+            self.assertIn(excerpt, model.call_args.args[0])
+
+    def test_damaged_hindi_words_are_rewritten_but_standalone_acronyms_are_valid(self):
+        excerpt = "अंतरकरण और उपशम विधान में क्या अंतर है?"
+        with patch.object(pipeline, "ask", return_value={"title": excerpt}) as model:
+            good = "AI और जीवन में ज्ञान का महत्व"
+            self.assertEqual(pipeline.hindi_reel_title(good, excerpt), good)
+            model.assert_not_called()
+            for damaged in ("आगाल-प्रत्यागyal और कर्म का उदय", "कर्म का उद� कैसे होता है?"):
+                self.assertEqual(pipeline.hindi_reel_title(damaged, excerpt), excerpt)
+            self.assertEqual(model.call_count, 2)

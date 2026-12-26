@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch DhruvDrive Reel Studio independently of the channel worker
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

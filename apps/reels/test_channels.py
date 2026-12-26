@@ -1,3 +1,4 @@
+import json
 import tempfile
 from datetime import timedelta
 from pathlib import Path
@@ -94,6 +95,318 @@ class ChannelTests(TestCase):
         self.assertTrue(fx["autoLight"])
         self.assertFalse(fx["autoSpeaker"])
 
+    def test_replay_retry_windows_survive_fresh_queries_and_stop_after_six(self):
+        from .models import ReelJob
+        from .health import channel_issues
+
+        upload = self.queued()
+        job = upload.job
+        current = timezone.now()
+        # Keep channel discovery independent of simulated elapsed time.
+        self.monitor.next_check = current + timedelta(days=1)
+        self.monitor.save(update_fields=["next_check"])
+        for attempt, minutes in enumerate([15, 30, 60, 120, 360, 720], start=1):
+            job.state, job.work_phase = "failed", "prepare"
+            job.detail = automation.INCOMPLETE_RECORDING
+            job.save()
+            with patch("django.utils.timezone.now", return_value=current):
+                automation.tick()
+                automation.tick()
+                upload.refresh_from_db()
+                self.assertEqual(upload.state, "retrying")
+                self.assertEqual(upload.download_retries, attempt)
+                self.assertEqual(upload.next_attempt, current + timedelta(minutes=minutes))
+                self.assertNotIn(f"upload-{upload.pk}-retrying", channel_issues())
+                self.assertContains(self.client.get(reverse("reels:channel_detail", args=[self.monitor.pk])),
+                                    f"Automatic retry {attempt} of 6")
+            current = upload.next_attempt
+            with patch("django.utils.timezone.now", return_value=current - timedelta(seconds=1)):
+                automation.tick()
+                job.refresh_from_db()
+                self.assertEqual(job.state, "failed")
+            with patch("django.utils.timezone.now", return_value=current):
+                automation.tick()
+                automation.retry_download(upload)
+                job.refresh_from_db()
+                self.assertEqual(job.state, "queued")
+                self.assertEqual(ReelJob.objects.count(), 1)
+        job.state, job.detail = "failed", automation.DOWNLOAD_FAILED
+        job.save()
+        with patch("django.utils.timezone.now", return_value=current):
+            automation.tick()
+            automation.tick()
+        upload.refresh_from_db()
+        self.assertEqual(upload.state, "failed")
+        self.assertIn("6", channel_issues()[f"upload-{upload.pk}-failed"])
+        self.assertFalse(upload.deliveries.exists())
+        self.assertFalse(ShareLink.objects.exists())
+        self.assertEqual(mail.outbox, [])
+
+    def test_retry_can_pause_and_resume_without_overriding_review(self):
+        upload = self.queued()
+        job = upload.job
+        upload.options["review"] = True
+        upload.save()
+        job.state, job.work_phase, job.detail = "failed", "prepare", automation.MISSING_TRACK
+        job.save()
+        automation.tick()
+        upload.refresh_from_db()
+        self.assertEqual(upload.state, "retrying")
+        upload.next_attempt = timezone.now()
+        upload.save()
+        self.monitor.enabled = False
+        self.monitor.save(update_fields=["enabled"])
+        automation.tick()
+        job.refresh_from_db()
+        self.assertEqual(job.state, "failed")
+        self.monitor.enabled = True
+        self.monitor.save(update_fields=["enabled"])
+        automation.tick()
+        job.refresh_from_db()
+        self.assertEqual(job.state, "queued")
+        job.state = "saved"
+        job.save()
+        automation.tick()
+        upload.refresh_from_db()
+        self.assertEqual(upload.state, "review")
+        self.assertFalse(upload.deliveries.exists())
+
+    def test_manual_download_retry_cancels_future_attempt(self):
+        upload = self.queued()
+        job = upload.job
+        job.state, job.work_phase, job.detail = "failed", "prepare", automation.DOWNLOAD_FAILED
+        job.save()
+        automation.tick()
+        upload.refresh_from_db()
+        self.assertEqual(upload.state, "retrying")
+        automation.retry_upload(upload)
+        automation.retry_download(upload)
+        upload.refresh_from_db()
+        self.assertEqual(upload.download_retries, 0)
+        self.assertEqual(upload.state, "processing")
+        self.assertEqual(upload.job.state, "queued")
+        self.assertEqual(upload.job_id, job.pk)
+
+    def test_recovered_download_delivers_once_on_original_batch(self):
+        upload = self.queued()
+        job = upload.job
+        job.state, job.work_phase, job.detail = "failed", "prepare", automation.INCOMPLETE_RECORDING
+        job.save()
+        automation.tick()
+        upload.refresh_from_db()
+        self.assertEqual(upload.state, "retrying")
+        upload.next_attempt = timezone.now()
+        upload.save()
+        automation.tick()
+        recovered = self.saved()
+        self.assertEqual(recovered.state, "publishing")
+        self.assertEqual(recovered.job_id, job.pk)
+        for _ in range(4):
+            automation.tick()
+        recovered.refresh_from_db()
+        self.assertEqual(recovered.state, "sent")
+        self.assertEqual(recovered.download_retries, 1)
+        self.assertEqual(ShareLink.objects.count(), 1)
+        self.assertEqual([msg.to for msg in mail.outbox], [[r] for r in self.options["recipients"]])
+
+    def test_search_index_outage_does_not_block_channel_selection(self):
+        from .jobs import engine
+
+        upload = self.queued()
+        job = upload.job
+        with (patch("apps.reels.transcripts.prepare_selection", side_effect=OSError("cache busy")),
+              patch("apps.reels.transcripts.index") as index,
+              patch("apps.reels.jobs.subprocess.Popen") as launch,
+              self.assertLogs("filebox", level="ERROR")):
+            launch.return_value.__enter__.return_value.wait.return_value = 0
+            engine(job, "more", {"monitored": True})
+            index.assert_not_called()
+            launch.assert_called_once()
+
+    def test_partial_speech_survives_render_cleanup_and_only_complete_repair_is_published(self):
+        import shutil
+        from .transcripts import discover, document, index, library, prepare_selection, retain_selection
+
+        job = self.queued().job
+        job.media_digest, job.language = "same-recording", "hi"
+        job.save()
+        work = directory(job)
+        (work / "sources").mkdir(parents=True)
+        (work / "sources/video.mp4").write_bytes(b"source")
+        prepare_selection(job, work)
+        doc = document(job=job, language=job.language)
+        doc.status = "failed"
+        doc.save()
+        speech = dict(digest=job.media_digest, language="hi", segments=[[20, 25, "अध्ययन"]], gaps=[[0, 20]])
+        (work / "selection-speech.json").write_text(json.dumps(speech))
+        retain_selection(job, work)
+        retain_selection(job, work)
+        shutil.rmtree(work)
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "queued")
+        self.assertFalse(doc.passages.exists())
+
+        def repair(args, **kwargs):
+            stage = args[-1]
+            self.assertEqual(json.loads((stage / "selection-speech.json").read_text()), speech)
+            self.assertFalse((stage / "transcript.json").exists())
+            self.assertEqual(json.loads((stage / "options.json").read_text())["selection_digest"], job.media_digest)
+            rows = [[0, 5, "प्रारम्भ"], *speech["segments"]]
+            (stage / "indexed.json").write_text(json.dumps(dict(
+                duration=27, provenance="whisper-hi-stable", segments=rows, phrases=rows
+            )))
+
+        with patch("apps.reels.transcripts.subprocess.run", side_effect=repair):
+            index(doc)
+        discover()
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "ready")
+        self.assertEqual(doc.passages.count(), 2)
+        self.assertFalse(list(library().glob(".repair-*.json")))
+
+    def test_speech_wait_survives_worker_restart_and_sends_once_after_recovery(self):
+        from .jobs import process_next, SPEECH_PENDING
+        from .transcripts import document, prepare_selection, private_media, next_document, publish
+
+        upload = self.queued()
+        job = upload.job
+        work = directory(job)
+        (work / "sources").mkdir(parents=True)
+        (work / "sources/video.mp4").write_bytes(b"source")
+        (work / "meta.json").write_text(json.dumps(dict(title="Talk", duration=90, digest="version")))
+        (work / "analysis-result.json").write_text('{"speech_pending":true}')
+
+        def unavailable(current, action, options):
+            if action == "more":
+                prepare_selection(current, work)
+                self.assertFalse(next_document())
+
+        with patch("apps.reels.jobs.engine", side_effect=unavailable):
+            self.assertTrue(process_next())
+            upload.refresh_from_db()
+            job.refresh_from_db()
+            self.assertEqual((job.state, upload.state), ("queued", "processing"))
+            self.assertEqual(job.detail, SPEECH_PENDING)
+            self.assertGreater(upload.next_attempt, timezone.now())
+            self.assertFalse(process_next())
+            self.assertFalse(job.clips.exists())
+            self.assertFalse(upload.deliveries.exists())
+        doc = document(job=job, language=job.language)
+        self.assertEqual(private_media(doc).read_bytes(), b"source")
+        with patch("apps.reels.transcripts.index") as index:
+            self.assertTrue(next_document())
+            index.assert_called_once_with(doc)
+        rows = [[0.1, 3.5, "The recording is available."]]
+        publish(doc, {"phrases": rows, "segments": rows, "duration": 90, "provenance": "youtube-captions"})
+        upload.refresh_from_db()
+        self.assertLessEqual(upload.next_attempt, timezone.now())
+        saved = self.saved()
+        self.assertEqual(saved.job_id, job.pk)
+        for _ in range(4):
+            automation.tick()
+        saved.refresh_from_db()
+        self.assertEqual(saved.state, "sent")
+        self.assertEqual(len(mail.outbox), len(self.options["recipients"]))
+
+    def test_watchdog_detects_outage_even_when_worker_cannot_run(self):
+        from . import health
+        from types import SimpleNamespace
+        import subprocess
+
+        result = SimpleNamespace(stdout="active\ninactive\nactive\nactive\ninactive\n")
+        with patch.object(health.subprocess, "run", side_effect=[result, subprocess.TimeoutExpired("test", 8)]), \
+             patch.object(health, "urlopen", side_effect=TimeoutError), \
+             patch.object(health.shutil, "disk_usage", return_value=SimpleNamespace(free=100)):
+            self.assertEqual(set(health.infrastructure()), {"flowdrive-channels", "flowdrive-granth", "storage", "disk", "model"})
+
+    def test_watchdog_ignores_live_paused_and_scheduled_uploads(self):
+        from .health import channel_issues
+        upload = self.scan()
+        upload.created = timezone.now() - timedelta(hours=2)
+        upload.save(update_fields=["created"])
+        with patch.object(youtube, "video_status", return_value=("waiting", None)):
+            automation.tick()
+        self.assertFalse(channel_issues())
+        upload.refresh_from_db()
+        upload.state = "retrying"
+        upload.next_attempt = timezone.now() + timedelta(hours=2)
+        upload.save()
+        self.assertFalse(channel_issues())
+        upload.next_attempt = timezone.now() - timedelta(minutes=31)
+        upload.save()
+        self.assertTrue(channel_issues())
+        self.monitor.enabled = False
+        self.monitor.save(update_fields=["enabled"])
+        self.assertFalse(channel_issues())
+
+    @override_settings(REEL_ALERT_EMAIL="ops@example.org")
+    @patch("apps.reels.health.infrastructure", return_value={})
+    def test_critical_export_failure_alerted_once_and_cleared(self, _probe):
+        from .health import check_health
+        upload = self.queued()
+        job = upload.job
+        job.state, job.work_phase, job.detail = "failed", "export", "Rendering failed"
+        job.save()
+        automation.tick()
+        upload.refresh_from_db()
+        self.assertEqual(upload.state, "failed")
+        self.assertTrue(check_health(dry_run=True))
+        self.assertEqual(len(mail.outbox), 0)
+        check_health()
+        check_health()
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["ops@example.org"])
+        self.assertIn("Rendering failed", mail.outbox[0].body)
+        self.assertIn("https://simandhar.net/flowdrive/reels/channels/", mail.outbox[0].body)
+        self.assertNotIn("viewer@example.org", mail.outbox[0].body)
+        self.assertFalse(upload.deliveries.exists())
+        automation.retry_upload(upload)
+        self.assertFalse(check_health())
+        job.state = "failed"
+        job.save()
+        automation.tick()
+        check_health()
+        self.assertEqual(len(mail.outbox), 2)
+
+    @override_settings(REEL_ALERT_EMAIL="ops@example.org")
+    def test_alert_pending_when_relay_down_and_stale_scan_recovery(self):
+        from .health import check_health
+
+        self.monitor.last_checked = timezone.now() - timedelta(minutes=35)
+        self.monitor.save(update_fields=["last_checked"])
+        with patch("apps.reels.health.infrastructure", return_value={"model":"Model unavailable"}):
+            with patch("django.core.mail.message.EmailMessage.send", side_effect=ConnectionResetError):
+                with self.assertRaises(ConnectionResetError):
+                    check_health()
+        with patch("apps.reels.health.infrastructure", return_value={}):
+            check_health()
+            check_health()
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("Model unavailable", mail.outbox[0].body)
+        self.assertIn("now cleared", mail.outbox[0].body)
+        self.assertIn("no successful channel check", mail.outbox[0].body)
+
+    @override_settings(REEL_ALERT_EMAIL="ops@example.org")
+    @patch("apps.reels.health.infrastructure", return_value={})
+    def test_uncertain_recipient_alert_never_resends_reels(self, _probe):
+        from .health import check_health
+
+        upload = self.saved()
+        automation.advance(upload)
+        upload.refresh_from_db()
+        first, second = upload.deliveries.order_by("pk")
+        automation.send_one(first)
+        with patch("django.core.mail.message.EmailMessage.send", side_effect=ConnectionResetError):
+            automation.send_one(second)
+        for _ in range(2):
+            automation.tick()
+            check_health()
+        upload.refresh_from_db()
+        self.assertEqual(upload.state, "failed")
+        self.assertEqual(list(upload.deliveries.order_by("pk").values_list("state", flat=True)), ["sent", "uncertain"])
+        self.assertEqual([msg.to for msg in mail.outbox], [[first.recipient], ["ops@example.org"]])
+        self.assertIn("Connection interrupted", mail.outbox[-1].body)
+
     def test_unfinished_channel_topic_waits_for_editor_and_sends_no_mail(self):
         import json
 
@@ -123,6 +436,35 @@ class ChannelTests(TestCase):
         self.assertIn("Review the ending",upload.detail)
         self.assertFalse(upload.deliveries.exists())
         self.assertFalse(ShareLink.objects.exists())
+
+    def test_cleanup_cannot_delete_channel_transcript_while_indexing(self):
+        from .transcripts import discover, document
+
+        job = self.queued().job
+        job.state = "preparing"
+        job.save()
+
+        def check_index(job, action, options):
+            work = directory(job)
+            work.mkdir(parents=True, exist_ok=True)
+            if action == "prepare":
+                meta = dict(title="Talk", duration=110, digest="recording-hash")
+                (work / "meta.json").write_text(json.dumps(meta))
+            elif action == "more":
+                doc = document(job=job, language=job.language)
+                doc.status = "indexing"
+                doc.save()
+                discover()
+                doc.refresh_from_db()
+                self.assertEqual(doc.status, "indexing")
+                (work / "analysis-result.json").write_text('{"clips":[]}')
+            else:
+                self.fail(action)
+
+        with patch("apps.reels.jobs.engine", side_effect=check_index):
+            prepare(job)
+        job.refresh_from_db()
+        self.assertEqual(job.media_digest, "recording-hash")
 
     def saved(self, review=False, empty=False):
         upload = self.queued()
@@ -202,6 +544,27 @@ class ChannelTests(TestCase):
         self.client.logout()
         page = self.client.get(reverse("public_sharing:item", args=[link.token]))
         self.assertContains(page, "<video")
+        self.assertNotContains(page, "public-file-download")
+        download = reverse("public_sharing:download", args=[link.token, link.file.uuid])
+        self.assertEqual(self.client.get(download).status_code, 404)
+
+    def test_email_link_offers_mp4_download_above_player_when_enabled(self):
+        self.monitor.options["downloads"] = True
+        self.monitor.save(update_fields=["options"])
+        upload = self.saved()
+        automation.advance(upload)
+        upload.refresh_from_db()
+        link = ShareLink.objects.get(pk=upload.links[0])
+        self.client.logout()
+        page = self.client.get(reverse("public_sharing:item", args=[link.token]), {"src": "channel-email"})
+        download = reverse("public_sharing:download", args=[link.token, link.file.uuid]) + "?src=channel-email"
+        self.assertContains(page, f'href="{download}" download')
+        self.assertContains(page, "Download MP4", count=1)
+        self.assertLess(page.content.index(b"Download MP4"), page.content.index(b"<video"))
+        response = self.client.get(download)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("attachment", response["Content-Disposition"])
+        self.assertEqual(b"".join(response.streaming_content), b"fixture reel")
 
     def test_automatic_workspace_publishes_the_monitors_rendered_reels(self):
         self.monitor.destination = None
@@ -407,12 +770,56 @@ class ChannelTests(TestCase):
             },
             "status": {"privacyStatus": "public", "uploadStatus": "processed"},
         }
-        with patch.object(youtube, "api", return_value={"items": [video]}):
+        player = {"microformat": {"playerMicroformatRenderer": {"canonicalUrl": youtube.YT + "/watch?v=" + NEW}}}
+        with (patch.object(youtube, "api", return_value={"items": [video]}),
+              patch.object(youtube, "watch_player", return_value=player) as watch):
             self.assertEqual(youtube.video_status(CHANNEL, NEW)[0], "waiting")
+            watch.assert_not_called()
             video["snippet"]["liveBroadcastContent"] = "none"
             self.assertEqual(youtube.video_status(CHANNEL, NEW)[0], "ready")
+            player["microformat"]["playerMicroformatRenderer"]["canonicalUrl"] = youtube.YT + "/shorts/" + NEW
+            self.assertEqual(youtube.video_status(CHANNEL, NEW)[0], "short")
             video["status"]["privacyStatus"] = "private"
             self.assertEqual(youtube.video_status(CHANNEL, NEW)[0], "unavailable")
+
+    @override_settings(YOUTUBE_DATA_API_KEY="")
+    def test_monitor_skips_shorts_and_keeps_short_regular_videos(self):
+        upload = self.scan()
+        meta = {"canonicalUrl": youtube.YT + "/shorts/" + NEW}
+        player = {"microformat": {"playerMicroformatRenderer": meta},
+                  "videoDetails": {"videoId": NEW, "channelId": CHANNEL, "lengthSeconds": "45"},
+                  "playabilityStatus": {"status": "OK"}}
+        def watch_page(url):
+            return ("ytInitialPlayerResponse = " + json.dumps(player) + ";").encode()
+
+        with patch.object(youtube, "read", side_effect=watch_page):
+            automation.tick()
+            automation.tick()
+            upload.refresh_from_db()
+            self.assertEqual(upload.state, "skipped")
+            self.assertIn("YouTube Short", upload.detail)
+            self.assertIsNone(upload.job_id)
+            self.assertFalse(upload.deliveries.exists())
+            self.assertFalse(ShareLink.objects.exists())
+            regular_id = "r" * 11
+            player["videoDetails"]["videoId"] = regular_id
+            meta["canonicalUrl"] = youtube.YT + "/watch?v=" + regular_id
+            regular = self.monitor.uploads.create(video_id=regular_id, title="A quick talk #shorts", options=upload.options)
+            automation.advance(regular)
+            regular.refresh_from_db()
+            self.assertEqual(regular.job.youtube_id, regular_id)
+
+    @override_settings(YOUTUBE_DATA_API_KEY="")
+    def test_unconfirmed_format_is_retried(self):
+        upload = self.scan()
+        player = {"videoDetails": {"videoId": NEW, "channelId": CHANNEL}, "playabilityStatus": {"status": "OK"},
+                  "microformat": {"playerMicroformatRenderer": {"canonicalUrl": youtube.YT + "/shorts/" + OLD}}}
+        with patch.object(youtube, "read", return_value=("ytInitialPlayerResponse = " + json.dumps(player)).encode()):
+            automation.tick()
+        upload.refresh_from_db()
+        self.assertEqual(upload.state, "detected")
+        self.assertIsNone(upload.job_id)
+        self.assertGreater(upload.next_attempt, timezone.now())
 
     def test_transient_youtube_failure_retries_the_same_upload(self):
         upload = self.scan()

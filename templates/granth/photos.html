@@ -1,0 +1,61 @@
+{% extends 'granth/base.html' %}
+{% block inventory %}
+<div class="g-row between"><a href="{{ back }}">← Back to review</a>
+{% if group %}<a class="gbtn" href="{% url 'granth:photos' job.uuid %}">Choose different photos</a>{% endif %}</div>
+{% if group %}
+<form method="post" action="{% url 'granth:photos' job.uuid %}" class="g-layout review">{% csrf_token %}
+  <aside class="g-card proof">
+    <h2>Compare {{ group|length }} photos</h2>
+    <p>Open a photo to read the print. Check each page type.</p>
+    <div class="g-photo-proof">
+    {% for e in group %}<article>
+      <input type="hidden" name="pick" value="{{ e.choice }}">
+      <a href="{% url 'granth:source' e.photo.pk %}" target="_blank" rel="noopener"><img class="proof-photo" src="{% url 'granth:source' e.photo.pk %}" alt="{{ e.kind_label }} · open full photo"></a>
+      <label>Photo {{ forloop.counter }}<select name="kind-{{ e.pk }}">{% for key,name in kinds %}<option value="{{ key }}" {% if key == e.selected_kind %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+      <b>{{ e.name }}</b><small>{{ e.data.author }}</small><small>{{ e.data.publisher }}</small>
+      {% if e.data.volume or e.data.edition or e.data.year or e.data.isbn %}<small>{{ e.data.volume }} {{ e.data.edition }} {{ e.data.year }} {{ e.data.isbn }}</small>{% endif %}
+      <a href="{% url 'granth:entry' e.uuid %}">Original draft ↗</a>
+    </article>{% endfor %}
+    </div>
+  </aside>
+  <section class="g-card">
+    <h2>Review combined details</h2>
+    {% if conflicts %}<div class="g-note" role="alert"><b>Keep these editions separate</b><p>The following fields disagree — {{ conflicts|join:", " }}. If this is a scan error, correct it in the original draft and try again.</p></div>
+    <a class="gbtn" href="{{ back }}">Back to scan</a>
+    {% else %}
+    <p>Check the printed names and contributor roles. You can edit any field before combining.</p>
+    {% if differences %}<div class="g-note">{{ differences }} field{{ differences|pluralize }} with different readings. Select a reading to use it, or type a correction.</div>{% endif %}
+    {% if form.errors %}<div class="g-error" role="alert">Check the highlighted fields. {{ form.non_field_errors }}</div>{% endif %}
+    <div class="g-grid">{% include 'granth/merged_fields.html' with rows=sections %}</div>
+    <details {% if form.errors %}open{% endif %}><summary>Other publication details and tags</summary>
+      <div class="g-grid">{% include 'granth/merged_fields.html' with rows=extra %}</div>
+    </details>
+    <div class="g-divider">
+      <label class="tick"><input type="checkbox" name="verified" value="yes" required>I checked the photos. They show the same edition and volume.</label>
+      <div class="g-row"><button class="gbtn primary" name="action" value="combine">Combine into one draft</button>
+        <a class="gbtn" href="{{ back }}">Cancel</a></div>
+      <small>Original photos are kept. You can ungroup before approval. No copies will be counted.</small>
+    </div>
+    {% endif %}
+  </section>
+</form>
+{% else %}
+<form method="get" class="g-card" id="g-picker">
+  <h2>Choose photos of one Granth</h2>
+  <p>Choose 2–4 photos from this scan, including covers, title pages and publication details. Only editable catalogue drafts are shown.</p>
+  <div class="g-row between g-picker-bar">
+    <b id="g-selected" aria-live="polite">0 selected</b>
+    <button class="gbtn primary">Compare photos</button>
+  </div>
+  <div class="g-photo-grid">
+  {% for e in candidates %}
+    <label class="g-pick">
+      <span class="g-row"><input type="checkbox" name="pick" value="{{ e.choice }}"><span>{{ e.kind_label }}</span></span>
+      <img loading="lazy" alt="" src="{% url 'granth:source' e.photo.pk %}?thumb">
+      <b>{{ e.name }}</b><small>{{ e.data.author }}</small><small>{{ e.photo.name }}</small>
+    </label>
+  {% empty %}<div class="g-empty">No individual photos are ready for grouping.</div>{% endfor %}
+  </div>
+</form>
+{% endif %}
+{% endblock %}

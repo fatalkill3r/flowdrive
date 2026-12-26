@@ -1,0 +1,4 @@
+{% extends "analytics/base.html" %}{% block report %}
+<section class="ins-panel"><h2>{{ subject.username }}</h2><p>{{ counts.logins }} logins · {{ counts.actions }} actions in the selected period</p>
+<h3>Recent activity</h3><div class="ins-scroll"><table><thead><tr><th>Time (IST)</th><th>Action</th><th>Item</th></tr></thead><tbody>{% for stamp,action,title in history %}<tr><td>{{ stamp|date:"j M Y H:i" }}</td><td>{{ action }}</td><td>{{ title|default:"—" }}</td></tr>{% empty %}<tr><td colspan="3">No recorded activity in this period.</td></tr>{% endfor %}</tbody></table></div><small>Showing the latest 100 events in the selected period.</small></section>
+{% endblock %}
